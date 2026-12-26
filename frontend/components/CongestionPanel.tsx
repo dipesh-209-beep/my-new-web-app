@@ -115,9 +115,9 @@ export default function CongestionPanel({
           <p className="text-xs text-ink-secondary">{provenanceNote}</p>
 
           <p className="text-xs text-ink-tertiary">
-            Shown as an overlay only — it doesn&apos;t re-rank the routes below. Lines are drawn
-            straight between each segment&apos;s two stops, not along roads; route search
-            (&ldquo;Avoid congested routes&rdquo;) also uses area zones that aren&apos;t drawn here.
+            Reference overlay only. These derived estimates are not used to rank route results.
+            Lines are drawn straight between each segment&apos;s two stops, not along roads.
+            Congestion-aware route ranking is temporarily disabled pending data validation.
           </p>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
