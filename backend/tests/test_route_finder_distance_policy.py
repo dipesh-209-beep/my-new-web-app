@@ -73,16 +73,6 @@ def make_route(route_id, stops, bidirectional=True, status="active"):
     )
 
 
-class _NoopSession:
-    """Stand-in for the background recorder's self-opened SessionLocal()."""
-
-    def commit(self):
-        pass
-
-    def close(self):
-        pass
-
-
 def _display_info(network, route_ids):
     """Smallest honoured version of queries.get_route_display_info."""
     info = {}
@@ -136,9 +126,12 @@ def client_factory(monkeypatch):
             lambda session, ids: _display_info(network, ids),
         )
         monkeypatch.setattr(queries, "fare_for_distance", lambda session, km: None)
-        monkeypatch.setattr(queries, "record_congestion_sample", lambda *a, **k: None)
+        monkeypatch.setattr(
+            queries,
+            "record_congestion_sample",
+            lambda *a, **k: pytest.fail("route search must not record congestion samples"),
+        )
         monkeypatch.setattr(routing, "get_route_geometry", osrm)
-        monkeypatch.setattr(routing, "SessionLocal", lambda: _NoopSession())
 
         app.dependency_overrides[get_db] = lambda: None
         return TestClient(app)
