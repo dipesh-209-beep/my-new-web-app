@@ -255,10 +255,10 @@ def count_routes(session: Session, status: str = "active", q: Optional[str] = No
 
 # --- Historical congestion stats (app/api/congestion.py) ---
 #
-# segment_congestion_stats is an *aggregate* table (see the model
-# docstring for the sizing math), upserted per sample rather than
-# appended to, so record_congestion_sample and get_congestion_stats are
-# the only two entry points that ever touch it.
+# segment_congestion_stats is a legacy *aggregate* table (see the model
+# docstring). The current route finder does not write samples. The
+# record_congestion_sample upsert remains for compatibility with historical
+# code paths, but must not be called with search-request or synthetic values.
 
 
 # Weight given to each new non-seeded sample in the exponential moving
@@ -282,14 +282,14 @@ def record_congestion_sample(
     duration_s: float,
     distance_m: float,
 ) -> None:
-    """Upsert one non-seeded congestion observation into this segment/time-
-    bucket's running average.
+    """Legacy upsert for a derived value into this segment/time-bucket's
+    running average. The current route finder and demo seeder do not call it.
 
-    The value is normally an OSRM routing-engine duration recorded from a
-    /route-finder response, but scripts/seed_demo_congestion.py writes
-    fabricated values through this same path -- so is_seeded=False here is
-    a seed-vs-upsert marker, NOT a claim that the value is measured (see
-    app/routing/congestion_provenance.py).
+    Do not pass OSRM route-search estimates or synthetic demo values through
+    this function: the current schema cannot preserve sufficient per-row
+    provenance to separate those sources. is_seeded=False is only a
+    seed-versus-upsert marker, not a claim that a value is measured. See
+    app/routing/congestion_provenance.py.
 
     Blends via an exponential moving average (see CONGESTION_EMA_ALPHA)
     rather than an unweighted lifetime mean -- a segment with hundreds of
@@ -343,8 +343,8 @@ def record_congestion_sample(
         },
     )
     session.execute(stmt)
-    # No commit here -- caller owns the transaction.
-    # Background task in _record_leg_congestion commits after all samples.
+    # No commit here -- caller owns the transaction. This legacy helper has
+    # no active route-search caller.
 
 
 def seed_congestion_baseline(
@@ -356,12 +356,11 @@ def seed_congestion_baseline(
     duration_s: float,
     distance_m: float,
 ) -> None:
-    """Write a baseline into all 8 hour buckets for every day of the week,
-    so the congestion map isn't empty before non-seeded samples accumulate.
-    The duration passed in is an OSRM free-flow estimate, not measured
-    traffic. Used by scripts/seed_congestion_stats.py. A no-op (does
-    nothing, doesn't overwrite) for any bucket that already has non-seeded
-    data, so re-running the seed script is always safe.
+    """Write an OSRM reference baseline into all 8 hour buckets for every
+    day of the week. The duration is a routing-engine estimate, not measured
+    traffic. Used by scripts/seed_congestion_stats.py. A no-op (does nothing,
+    doesn't overwrite) for any bucket that already has data, so re-running
+    the seed script is safe.
 
     Also anchors free_flow_duration_s to this same OSRM duration -- at
     seed time this segment has zero recorded congestion by construction,
