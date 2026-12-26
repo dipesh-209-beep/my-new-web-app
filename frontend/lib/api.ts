@@ -250,12 +250,6 @@ export async function findRoute(
     origin: string;
     destination: string;
     include_alternatives?: boolean;
-    /** When true, /route-finder scores direct and transfer candidates on
-     * the same congestion-aware basis, so it may return a less-congested
-     * transfer path instead of a heavily congested direct route. Defaults
-     * to false when omitted, preserving direct-route-first behavior for
-     * existing callers. */
-    avoid_congestion?: boolean;
     /** Intermediate stop_ids the trip must pass through, in order. The
      * backend ignores include_alternatives when this is non-empty (see
      * /route-finder's `via` docstring), so callers shouldn't rely on
