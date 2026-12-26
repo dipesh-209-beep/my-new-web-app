@@ -165,33 +165,35 @@ describe("useRouteSearch", () => {
     expect(hook.current.loading).toBe(false);
   });
 
-  it("forwards avoidCongestion to findRoute, defaulting it to false", async () => {
+  it("sends standard route-search parameters without congestion ranking", async () => {
     const spy = vi.spyOn(api, "findRoute").mockResolvedValue({ found: true, result: makeResult() });
     const { result: hook } = renderHook(() => useRouteSearch());
 
     await act(async () => {
-      await hook.current.search("S0001", "S0002", [], true);
+      await hook.current.search("S0001", "S0002", []);
     });
-    expect(spy).toHaveBeenLastCalledWith(expect.objectContaining({ avoid_congestion: true }));
 
-    await act(async () => {
-      await hook.current.search("S0003", "S0004");
-    });
-    expect(spy).toHaveBeenLastCalledWith(expect.objectContaining({ avoid_congestion: false }));
+    expect(spy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ origin: "S0001", destination: "S0002", via: [] })
+    );
+    expect(spy.mock.calls[0][0]).not.toHaveProperty("avoid_congestion");
   });
 
-  it("retry() re-sends the avoidCongestion value the first search used", async () => {
+  it("retry() re-sends the standard route parameters", async () => {
     const spy = vi.spyOn(api, "findRoute").mockResolvedValue({ found: true, result: makeResult() });
     const { result: hook } = renderHook(() => useRouteSearch());
 
     await act(async () => {
-      await hook.current.search("S0001", "S0002", [], true);
+      await hook.current.search("S0001", "S0002", ["S0003"]);
     });
-    act(() => {
+    await act(async () => {
       hook.current.retry();
     });
 
     expect(spy).toHaveBeenCalledTimes(2);
-    expect(spy).toHaveBeenLastCalledWith(expect.objectContaining({ avoid_congestion: true }));
+    expect(spy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ origin: "S0001", destination: "S0002", via: ["S0003"] })
+    );
+    expect(spy.mock.calls[1][0]).not.toHaveProperty("avoid_congestion");
   });
 });
