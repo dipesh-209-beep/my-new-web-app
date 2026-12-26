@@ -105,8 +105,9 @@ hooks/          one hook per concern, holding the state + fetch logic
                     - useGeolocation.ts -- "Use my location" flow:
                       browser geolocation -> nearest stop via
                       /stops/nearby -> labeled via lib/stopLabel.ts
-                    - useRouteSearch.ts -- the /route-finder search flow
-                      (avoid_congestion, include_alternatives)
+                    - useRouteSearch.ts -- the standard /route-finder search flow
+                      (include_alternatives); congestion-aware ranking is
+                      disabled pending data validation
                     - useRouteBrowser.ts -- the routes-list browsing flow
                     - useCongestion.ts -- /congestion fetching for the
                       overlay
