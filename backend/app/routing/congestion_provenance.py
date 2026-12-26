@@ -6,8 +6,9 @@ behind the geographic zones is not recorded anywhere in the repository:
 
 - `segment_congestion_stats` rows written by the seed script are OSRM
   free-flow durations (`is_seeded=True`).
-- Rows written organically from a `/route-finder` response are OSRM
-  `road_geometry` durations (`is_seeded=False`).
+- Older versions wrote OSRM `road_geometry` durations from
+  `/route-finder` responses (`is_seeded=False`). That request-time writer
+  has been removed; the current route finder does not collect observations.
 - Rows written by the demo seeder are **fabricated**: a distance /
   assumed-speed free-flow guess scaled by a severity score. These are
   also stored `is_seeded=False`, so at the row level they are
@@ -18,9 +19,9 @@ behind the geographic zones is not recorded anywhere in the repository:
   method or license in this repository.
 
 There is no live or field-measured traffic feed. This module is the single,
-testable source of truth for those labels so the API, the seeding scripts,
-the zones loader and the documentation agree, and so a test can assert
-that nothing is ever presented as measured.
+testable source of truth for those labels so the API, legacy stored values,
+the remaining baseline seeder, and the documentation agree, and so a test
+can assert that nothing is ever presented as measured.
 
 Labels are conservative on purpose. `MEASURED` is a category that no
 producer in this repository emits, and `is_measured()` returns `False` for
@@ -40,8 +41,9 @@ class CongestionSource(str, Enum):
     # scripts/seed_congestion_stats.py (stored is_seeded=True).
     OSRM_FREE_FLOW = "osrm_free_flow"
 
-    # OSRM road_geometry duration recorded from a /route-finder response by
-    # app/api/routing.py::_record_leg_congestion (stored is_seeded=False).
+    # Legacy OSRM road_geometry duration previously recorded from
+    # /route-finder responses (stored is_seeded=False). No active route-search
+    # writer emits this source now.
     OSRM_ROUTE_GEOMETRY = "osrm_route_geometry"
 
     # Durations fabricated by scripts/seed_demo_congestion.py -- a distance /
@@ -68,9 +70,10 @@ class CongestionSource(str, Enum):
 # derived, and must never be described as "live" or "measured".
 _MEASURED_SOURCES = frozenset({CongestionSource.MEASURED})
 
-# Sources a producer in this repository can actually write today. A test
-# asserts MEASURED is not among them, so "is this measured?" can never be
-# answered True by accident.
+# Source categories that may be represented in existing aggregates or
+# written by the remaining baseline/reference tooling. Legacy route-search
+# and synthetic-demo categories stay listed because persisted rows may
+# contain them; neither is an active observation producer now.
 PRODUCER_SOURCES = frozenset(
     {
         CongestionSource.OSRM_FREE_FLOW,
