@@ -1,151 +1,80 @@
-# Congestion-Aware Routing — Before/After Demo
+# Congestion Reference Data: Current Status
 
-This documents real `avoid_congestion=false` vs `avoid_congestion=true`
-results from `GET /route-finder`, run against the live dataset by actually
-calling the FastAPI endpoint (`fastapi.testclient.TestClient`, same code
-path a real request hits) — not by calling internal functions directly.
+**Status:** congestion-aware route ranking is temporarily disabled. The route
+finder continues to provide standard route search.
 
-## Two independent congestion mechanisms
+## Why ranking is disabled
 
-`pathfinder.py` combines two signals per ride edge, taking whichever is
-worse (max, not additive — a real traffic jam doesn't get worse just
-because two data sources both know about it):
+The repository audit identified three separate data limitations:
 
-1. **Per-route-segment** (`app/db/queries.py`'s
-   `segment_congestion_stats`) — durations recorded over time, keyed to a
-   specific `(route_id, from_stop_id, to_stop_id)`. These are OSRM
-   free-flow durations from `/route-finder` responses (see
-   `_record_leg_congestion` in `app/api/routing.py`), **not** observed
-   traffic. The demo seeder (`scripts/seed_demo_congestion.py`) writes
-   synthetic ratios from the severity table's score instead.
-2. **Geographic zones** (`app/routing/congestion_zones.py`) — fixed
-   points with a radius (200–500m, scaled by the table's severity score)
-   and a ratio, affecting **any** route passing near that point, not just
-   one. Built from `data/congestion_zones.csv`, itself derived from
-   `data/congestion_loss_table.csv`, a static per-intersection severity
-   table whose origin this repository does **not** record, matched against
-   this project's actual stops — see `data/stop_congestion_scores.csv` for
-   the match manifest. Treat its scores as unverified estimates; see "What
-   this data is and isn't" below.
+1. The current request path previously wrote OSRM route-duration estimates
+   after user searches. Those values describe an OSRM routing-engine result,
+   not a bus traversing the road at the selected day and time. The request
+   time bucket was not evidence of an actual trip's travel time.
+2. A previous demo seeder wrote synthetic durations derived from an
+   assumed bus speed and an unverified severity score into the same aggregate
+   table. The table does not preserve enough per-row provenance to distinguish
+   those values from other upserts. `is_seeded` is only a seed-versus-upsert
+   marker; it is not a source label.
+3. The geographic severity table used by the former congestion-ranking
+   mechanism has no recorded source, collection method, date, or license in
+   this repository. Its radius and score-to-ratio conversions are heuristics,
+   not empirically calibrated estimates of bus travel time.
 
-The zone mechanism is the more realistic of the two: a real traffic jam
-at Tripureshwor slows down every bus passing through it, not just one
-operator's route. Confirmed against the live graph: **34 real active
-routes** pass within Tripureshwor's 500m zone radius.
+For these reasons, the application must not use the current values to change
+a passenger's recommended route.
 
-## What this data is and isn't
+## Current application behavior
 
-Read this before quoting any congestion number or calling the feature
-"live traffic".
+- `GET /route-finder` performs standard route search. It does not write
+  congestion samples.
+- `GET /route-finder?avoid_congestion=true` returns HTTP 503 with a message
+  that congestion-aware ranking is temporarily disabled.
+- The frontend no longer exposes an "Avoid congested routes" control. It
+  explains why congestion-aware ranking is unavailable.
+- `GET /congestion` remains a read-only endpoint over existing aggregate
+  rows. The UI may display these as derived reference estimates with the
+  existing provenance disclaimer. They are not live traffic, measured bus
+  travel times, or a verified current congestion feed.
+- `backend/scripts/seed_demo_congestion.py` is a deprecated no-write stub.
+  Running it exits with an explanatory message.
+- `backend/scripts/seed_congestion_stats.py` can still seed OSRM baseline
+  estimates. Such values are reference estimates, not measurements, and must
+  not be used to enable route ranking without a validated evaluation.
 
-- **There is no live, real-time, or measured traffic feed anywhere in
-  this stack.** `GET /congestion` states this in its `provenance` block
-  (`is_live: false`, `is_measured: false`) and the UI renders that note.
-- **Segment stats are OSRM-derived, not observed.** Rows recorded by
-  `/route-finder` come from OSRM's `road_geometry` duration — a
-  routing-engine free-flow estimate, the same source the seeded baseline
-   uses — and the demo seeder fabricates ratios from the (unverified)
-   severity table's score. A row with `is_seeded: false` is *recorded*,
-   not *measured*: the flag does not mean "real traffic".
-- **Zones are derived from a study table whose origin the repository does
-  not document.** `data/congestion_loss_table.csv` is described in this
-  doc as a "91-location Kathmandu traffic study", but `data/raw/README.md`
-  does not record how it was collected, and `data/LICENSING.md` lists the
-  congestion tables as authored by this project. Treat the severity scores
-  as a desk estimate unless and until that provenance is confirmed; do not
-  present them as authoritative measurements.
-- **The map overlay is an approximation.** `GET /congestion` covers only
-  the per-segment mechanism and draws a straight line between each
-  segment's two stops, not the road geometry. Routing's
-  `avoid_congestion=true` additionally uses geographic zones the overlay
-  does not draw, so the overlay can understate what routing avoids.
+## Existing data is preserved
 
-## Setup
+This code change does not delete, rewrite, or backfill any rows in
+`segment_congestion_stats`. Previously stored rows may include baseline
+estimates and legacy upserts whose precise source cannot be recovered from
+the current schema. The read-only endpoint and UI continue to label the data
+as derived. Do not interpret a populated segment or a "free-flow" label as
+evidence that the road is currently clear.
 
-Zones load automatically — no seed step needed — as soon as
-`data/congestion_zones.csv` exists. To also seed the organic mechanism:
+The map/reference overlay also has limitations: it uses the per-segment
+aggregate endpoint, draws straight lines between stop locations rather than
+road geometry, and does not show every input that the former route-ranking
+code used. It should not be used as a navigation or safety signal.
 
-```bash
-cd backend
-python -m scripts.seed_demo_congestion
-```
+## Conditions for re-enabling congestion-aware ranking
 
-## Case 1: Same-corridor bus swap (zones alone, no organic data needed)
+Do not remove the API guard or restore the frontend control until the
+following claims have evidence:
 
-**Tripureshwor → a stop past Jamal, no congestion:**
+1. **Source provenance:** every allowed input has a recorded source, owner,
+   collection date/method, license/permission, and a reproducible derivation.
+2. **Observation identity:** observations are associated with directed,
+   adjacent route-stop segments, not merged multi-stop route legs.
+3. **Trip-time validity:** timestamps come from actual segment traversal,
+   not from the time a person asks the route finder for directions.
+4. **Independent samples:** aggregates count distinct trips and preserve
+   missing, stale, low-confidence, and insufficient-coverage states.
+5. **Contamination controls:** synthetic demo values, OSRM references, and
+   field observations use distinct storage/provenance paths. No legacy
+   aggregate is silently relabelled as measured.
+6. **Evaluation:** a documented holdout evaluation compares the congestion
+   ranker against standard route search using independently observed bus
+   travel times and reports coverage, errors, and route-choice effects.
 
-```
-GET /route-finder?origin=S0056&destination=S0072&avoid_congestion=false
-legs: R-SAJHA-01 -> R3102124
-```
-
-**Same request, congestion avoidance on (zones only, organic table empty):**
-
-```
-GET /route-finder?origin=S0056&destination=S0072&avoid_congestion=true
-legs: R2988836 -> R3102124
-```
-
-**What happened:** with the Tripureshwor zone active (radius 500m, ratio
-4.20, derived from the top score — 10 — in the severity table), *every*
-route passing near Tripureshwor is penalized — not just `R-SAJHA-01`. The
-router picks `R2988836` (Thankot–Ratna Park) instead, a real route that
-avoids the zone entirely.
-
-## Case 2: Full reroute via a different feeder route
-
-**Maitighar → Gongabu Bus Park, no congestion:**
-
-```
-GET /route-finder?origin=S0097&destination=S0252&avoid_congestion=false
-legs: R2909799 -> R-NY-07 -> [walk transfer] -> R-SAJHA-01
-```
-
-**Same request, congestion avoidance on:**
-
-```
-GET /route-finder?origin=S0097&destination=S0252&avoid_congestion=true
-legs: R2909799 -> R-NY-06 -> [walk transfer] -> R-SAJHA-01
-```
-
-**What happened:** `R-SAJHA-01` is the *only* route serving Gongabu Bus
-Park at all, so it still has to be ridden for the final leg — but the
-router picks a different second-leg feeder (`R-NY-06` instead of
-`R-NY-07`) to avoid a zone along the original path, joining `R-SAJHA-01`
-via a different transfer point.
-
-## A case where nothing changes, and why that's correct
-
-Direct routes are only scored congestion-aware when `avoid_congestion=true`
-(see `pathfinder.py`'s `find_shortest_path` docstring): the direct route
-and the transfer fallback are then compared on the same cost basis, so a
-direct route can lose to a less-congested transfer. When it is
-free-flowing or otherwise still the cheaper option, the direct ride stays.
-Under `avoid_congestion=false`, a viable direct route retains the
-historical direct-first behavior; under `avoid_congestion=true`, the
-comparison can pick a transfer route over a congested direct route. A
-direct route remains available whenever the transfer search has nothing
-cheaper to offer.
-
-## Severity data behind the zones
-
-`data/congestion_zones.csv` matches 41 of this project's stops against
-locations in `data/congestion_loss_table.csv`. That table records a
-severity `Score` per location but **no author, date, method or citation**,
-and no raw-source entry; treat the scores as unverified desk estimates, not
-measurements (see "What this data is and isn't" above and
-`data/README.md`). As recorded in the table: Tripureshwor has the highest
-score (10), Koteshwor the next (10). Two stops (Narayangopal Chowk, Gongabu
-Bus Park) aren't matched to any table location, so they use the table's own
-average score (2.17) as an explicit, honest fallback rather than an invented
-number — see `scripts/seed_demo_congestion.py`'s `OVERRIDE_SEGMENTS`
-comment for detail on that tradeoff.
-
-## Limitation worth stating plainly
-
-Zone radii are a straight-line approximation from each segment's two stop
-endpoints, not a check against actual road geometry — a segment could
-technically curve away from a zone despite an endpoint being within
-radius, or pass close to a zone without either endpoint being inside it.
-Good enough for routing decisions at this scale, but worth knowing if
-results ever look surprising for a specific segment.
+Until those conditions are met, the expected behavior is the standard route
+finder plus an explicitly caveated reference overlay.
