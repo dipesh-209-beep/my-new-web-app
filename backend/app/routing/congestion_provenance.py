@@ -102,6 +102,7 @@ PROVENANCE_NOTE = (
     "Estimated, not measured. Congestion values are derived from OSRM "
     "free-flow durations and a static severity table whose origin is not "
     "recorded in this repository -- there is no live or real-time traffic "
-    "feed. Segments may be incomplete, and a green segment does not "
-    "guarantee a clear road."
+    "feed. Severity bands are heuristic display categories, not calibrated "
+    "traffic levels. Segments may be incomplete, and a green segment does "
+    "not guarantee a clear road."
 )
