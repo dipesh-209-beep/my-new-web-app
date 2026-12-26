@@ -203,7 +203,7 @@ Interactive OpenAPI/Swagger docs are available at `http://localhost:8000/docs` o
 | GET | `/route-finder` | Find a route between an origin and destination `stop_id` (direct or multi-transfer up to `max_transfers`, with optional `via` waypoints and `include_alternatives`; `avoid_congestion=true` returns HTTP 503 while ranking is disabled) | — |
 | GET | `/walking-route` | Foot-profile route between two coordinates (e.g. to the nearest stop) | — |
 | GET | `/fare` | Distance-banded fare lookup | — |
-| GET | `/congestion` | Historical congestion by day-of-week / hour-bucket (defaults to now, Nepal time) | — |
+| GET | `/congestion` | Existing derived congestion reference estimates by day-of-week / hour-bucket (not live or measured) | — |
 | GET | `/congestion/buckets` | The fixed set of valid hour buckets | — |
 | POST | `/stops` | Create a stop | `require_admin` |
 | POST | `/routes` | Create a route | `require_admin` |
