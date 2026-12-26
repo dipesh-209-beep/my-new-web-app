@@ -30,10 +30,10 @@ from app.schemas import (
 router = APIRouter(tags=["congestion"])
 settings = get_settings()
 
-# Ratio thresholds for avg_duration_s / free_flow_duration_s. Tuned to be
-# forgiving of GPS/OSRM noise on short segments (a 90s hop naturally has
-# more relative jitter than a 10-minute one) -- adjust here only; every
-# consumer reads the classification off the API, not the raw ratio.
+# Display thresholds for avg_duration_s / free_flow_duration_s retained from
+# the earlier implementation. They are heuristic bands, not thresholds
+# calibrated against independent bus/traffic observations; they are not used
+# for route ranking while congestion-aware ranking is disabled.
 _MODERATE_RATIO = 1.15
 _HEAVY_RATIO = 1.5
 
