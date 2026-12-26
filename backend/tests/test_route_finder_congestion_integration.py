@@ -24,9 +24,7 @@ No DB, Redis, OSRM or network is used:
     are stubbed deterministically.
   * OSRM geometry is forced to raise, so the handler takes its documented
     straight-line fallback instead of calling out over the network.
-  * the background congestion recorder opens its own SessionLocal; that
-    factory is replaced with a no-op so the post-response task touches no
-    database.
+  * a spy confirms standard route searches never write congestion samples.
 
 The endpoint handler itself is not patched: only external infrastructure
 and nondeterministic data sources are overridden.
@@ -75,16 +73,6 @@ def make_route(route_id, stops, bidirectional=True, status="active"):
         is_bidirectional=bidirectional,
         status=status,
     )
-
-
-class _NoopSession:
-    """Stand-in for the background recorder's self-opened SessionLocal()."""
-
-    def commit(self):
-        pass
-
-    def close(self):
-        pass
 
 
 def _display_info(network, route_ids):
@@ -179,17 +167,22 @@ def client_factory(monkeypatch):
             lambda session, ids: _display_info(network, ids),
         )
         monkeypatch.setattr(queries, "fare_for_distance", lambda session, km: None)
-        monkeypatch.setattr(queries, "record_congestion_sample", lambda *a, **k: None)
+        record_calls = []
+        monkeypatch.setattr(
+            queries, "record_congestion_sample",
+            lambda *a, **k: record_calls.append((a, k)),
+        )
 
         # OSRM is down: the handler must fall back, never reach the network.
         def _no_osrm(*args, **kwargs):
             raise OSRMError("OSRM disabled in tests")
 
         monkeypatch.setattr(routing, "get_route_geometry", _no_osrm)
-        monkeypatch.setattr(routing, "SessionLocal", lambda: _NoopSession())
 
         app.dependency_overrides[get_db] = lambda: None
-        return TestClient(app)
+        client = TestClient(app)
+        client.record_calls = record_calls
+        return client
 
     yield build
     app.dependency_overrides.clear()
@@ -236,16 +229,12 @@ def test_explicit_false_matches_omitted_default(client_factory, direct_plus_tran
     assert [leg["route_id"] for leg in body["legs"]] == ["R_A"]
 
 
-# --- 2 & 3. the flag reaches congestion-aware routing and can pick the
-#            transfer over the otherwise-preferred direct route ----------
+# --- 2. unvalidated congestion ranking must be blocked -------------------
 
 
-def test_avoid_congestion_true_prefers_the_transfer(client_factory, direct_plus_transfer):
-    """Identical graph and congestion data as the default test above, but
-    avoid_congestion=true: the congested R_A S2->S3 leg must lose to the
-    S2/S2x walk transfer onto R_B. This is the end-to-end proof that the
-    HTTP query parameter actually reaches find_shortest_path's
-    congestion-aware scoring."""
+def test_avoid_congestion_true_is_rejected_until_data_is_validated(
+    client_factory, direct_plus_transfer
+):
     client = client_factory(direct_plus_transfer, CONGESTED_RATIOS)
 
     resp = client.get(
@@ -253,16 +242,8 @@ def test_avoid_congestion_true_prefers_the_transfer(client_factory, direct_plus_
         params={"origin": "S1", "destination": "S3", "avoid_congestion": "true"},
     )
 
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["transfer_count"] == 1
-    route_ids = [leg["route_id"] for leg in body["legs"]]
-    assert route_ids == ["R_A", "TRANSFER", "R_B"]
-
-    transfer_leg = body["legs"][1]
-    assert transfer_leg["route_name"] == "Transfer (walk)"
-    assert transfer_leg["board_stop"]["stop_id"] == "S2"
-    assert transfer_leg["alight_stop"]["stop_id"] == "S2x"
+    assert resp.status_code == 503
+    assert "temporarily disabled" in resp.json()["detail"]
 
 
 # --- 4. the response is a valid RouteFinderResult -------------------------
@@ -277,7 +258,7 @@ def test_response_is_schema_valid(client_factory, direct_plus_transfer):
 
     resp = client.get(
         "/route-finder",
-        params={"origin": "S1", "destination": "S3", "avoid_congestion": "true"},
+        params={"origin": "S1", "destination": "S3", "avoid_congestion": "false"},
     )
 
     assert resp.status_code == 200
@@ -300,29 +281,9 @@ def test_response_is_schema_valid(client_factory, direct_plus_transfer):
 # --- 5. failures / missing optional data never hide a viable direct route -
 
 
-def test_avoid_congestion_with_no_congestion_data_keeps_direct(
-    client_factory, direct_plus_transfer
+def test_congestion_ranking_rejection_is_independent_of_available_data(
+    client_factory, direct_only
 ):
-    """avoid_congestion=true but the congestion source returns nothing:
-    missing data must degrade to free flow, not delete the direct route."""
-    client = client_factory(direct_plus_transfer, ratios={})
-
-    resp = client.get(
-        "/route-finder",
-        params={"origin": "S1", "destination": "S3", "avoid_congestion": "true"},
-    )
-
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["transfer_count"] == 0
-    assert [leg["route_id"] for leg in body["legs"]] == ["R_A"]
-
-
-def test_transfer_search_failure_keeps_a_viable_direct_route(client_factory, direct_only):
-    """avoid_congestion=true on a network where no transfer exists: the
-    Dijkstra transfer search raises NoRouteFoundError, and the handler must
-    still return the viable direct route (pathfinder's direct-fallback
-    branch) rather than a 404."""
     client = client_factory(direct_only, ratios={})
 
     resp = client.get(
@@ -330,7 +291,16 @@ def test_transfer_search_failure_keeps_a_viable_direct_route(client_factory, dir
         params={"origin": "S1", "destination": "S3", "avoid_congestion": "true"},
     )
 
+    assert resp.status_code == 503
+    assert "temporarily disabled" in resp.json()["detail"]
+
+
+def test_standard_route_search_never_records_a_congestion_sample(
+    client_factory, direct_plus_transfer
+):
+    client = client_factory(direct_plus_transfer, CONGESTED_RATIOS)
+
+    resp = client.get("/route-finder", params={"origin": "S1", "destination": "S3"})
+
     assert resp.status_code == 200
-    body = resp.json()
-    assert body["transfer_count"] == 0
-    assert [leg["route_id"] for leg in body["legs"]] == ["R_A"]
+    assert client.record_calls == []
