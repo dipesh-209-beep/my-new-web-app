@@ -73,8 +73,9 @@ class SegmentCongestionStat(Base):
     # True until the first non-seeded sample overwrites it -- lets
     # record_congestion_sample distinguish the single seeded baseline from
     # later upserts when deciding whether to average or replace. This is a
-    # seed-vs-upsert flag, not a provenance field: the demo seeder writes
-    # is_seeded=False too (see app/routing/congestion_provenance.py).
+    # seed-vs-upsert flag, not a provenance field: the legacy demo seeder
+    # previously wrote is_seeded=False too (see
+    # app/routing/congestion_provenance.py).
     is_seeded = Column(Boolean, nullable=False, server_default=text("false"))
 
     updated_at = Column(
