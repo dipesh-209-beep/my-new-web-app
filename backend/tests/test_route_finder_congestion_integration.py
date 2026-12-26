@@ -298,5 +298,5 @@ def test_standard_route_search_never_records_a_congestion_sample(
     resp = client.get("/route-finder", params={"origin": "S1", "destination": "S3"})
 
     assert resp.status_code == 200
-    assert resp.json()["legs"][0]["distance_source"] == "osrm"
+    assert resp.json()["total_distance_source"] == "osrm"
     assert client.record_calls == []
