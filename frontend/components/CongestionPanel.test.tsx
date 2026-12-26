@@ -55,12 +55,11 @@ describe("CongestionPanel", () => {
     expect(screen.getByText(/estimated, not measured/i)).toBeInTheDocument();
   });
 
-  it("discloses that overlay lines are straight and that routing also uses undrawn zones", () => {
+  it("discloses straight overlay lines and that congestion-aware ranking is disabled", () => {
     renderPanel();
     expect(screen.getByText(/straight between each segment/i)).toBeInTheDocument();
-    expect(screen.getByText(/area zones that aren/i)).toBeInTheDocument();
-    // The overlay must still say it doesn't re-rank the routes below.
-    expect(screen.getByText(/doesn.t re-rank the routes below/i)).toBeInTheDocument();
+    expect(screen.getByText(/not used to rank route results/i)).toBeInTheDocument();
+    expect(screen.getByText(/temporarily disabled pending data validation/i)).toBeInTheDocument();
   });
 
   it("renders one outlined swatch per severity, matching the shared palette", () => {
