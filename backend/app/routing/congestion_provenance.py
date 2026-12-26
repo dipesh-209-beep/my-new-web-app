@@ -99,10 +99,12 @@ def is_derived(source: "CongestionSource | str") -> bool:
 # frontend keeps a matching fallback constant (CongestionPanel.tsx) for the
 # case where an older cached response omits provenance entirely.
 PROVENANCE_NOTE = (
-    "Estimated, not measured. Congestion values are derived from OSRM "
-    "free-flow durations and a static severity table whose origin is not "
-    "recorded in this repository -- there is no live or real-time traffic "
-    "feed. Severity bands are heuristic display categories, not calibrated "
-    "traffic levels. Segments may be incomplete, and a green segment does "
-    "not guarantee a clear road."
+    "Estimated, not measured. This legacy aggregate may contain OSRM "
+    "baseline estimates, older route-search OSRM durations, and synthetic "
+    "demo values. Row-level provenance was not preserved, so these sources "
+    "cannot be reliably distinguished. The unverified geographic severity "
+    "table has no recorded origin. There is no live or real-time traffic feed. "
+    "Severity bands are heuristic display categories, not calibrated traffic "
+    "levels. Segments may be incomplete, and a green segment does not "
+    "guarantee a clear road."
 )
