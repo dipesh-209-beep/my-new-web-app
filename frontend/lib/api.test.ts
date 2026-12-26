@@ -262,7 +262,7 @@ describe("getFare", () => {
   });
 });
 
-describe("findRoute avoid_congestion param", () => {
+describe("findRoute standard route params", () => {
   beforeEach(() => {
     vi.stubGlobal("fetch", vi.fn());
   });
@@ -272,16 +272,22 @@ describe("findRoute avoid_congestion param", () => {
   });
 
   function mockSuccess() {
-    (fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
-      jsonResponse({
-        origin_stop_id: "S0001",
-        destination_stop_id: "S0002",
-        total_cost: 1,
-        transfer_count: 0,
-        legs: [],
-        fare: null,
-        alternatives: [],
-      })
+    (fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          found: true,
+          result: {
+            origin_stop_id: "S0001",
+            destination_stop_id: "S0002",
+            total_cost: 10,
+            transfer_count: 0,
+            legs: [],
+            fare: null,
+            alternatives: [],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
     );
   }
 
@@ -289,46 +295,18 @@ describe("findRoute avoid_congestion param", () => {
     return (fetch as ReturnType<typeof vi.fn>).mock.calls[0][0] as string;
   }
 
-  it("includes avoid_congestion=true when the caller enables it", async () => {
-    mockSuccess();
-    await findRoute({ origin: "S0001", destination: "S0002", avoid_congestion: true });
-    expect(calledUrl()).toContain("avoid_congestion=true");
-  });
-
-  it("sends avoid_congestion=false explicitly when the caller sets it to false", async () => {
-    mockSuccess();
-    await findRoute({ origin: "S0001", destination: "S0002", avoid_congestion: false });
-    expect(calledUrl()).toContain("avoid_congestion=false");
-  });
-
-  it("omits avoid_congestion entirely for existing callers that don't pass it (backend default preserved)", async () => {
-    mockSuccess();
-    await findRoute({ origin: "S0001", destination: "S0002" });
-    expect(calledUrl()).not.toContain("avoid_congestion");
-  });
-
-  it("keeps via stops (repeated param) alongside avoid_congestion", async () => {
+  it("sends origin, destination and via without a congestion-ranking flag", async () => {
     mockSuccess();
     await findRoute({
       origin: "S0001",
       destination: "S0002",
-      avoid_congestion: true,
       via: ["S0003", "S0004"],
     });
-    expect(calledUrl()).toContain("avoid_congestion=true");
+
+    expect(calledUrl()).toContain("origin=S0001");
+    expect(calledUrl()).toContain("destination=S0002");
     expect(calledUrl()).toContain("via=S0003");
     expect(calledUrl()).toContain("via=S0004");
-  });
-
-  it("still requests alternatives as before when avoid_congestion is set", async () => {
-    mockSuccess();
-    await findRoute({
-      origin: "S0001",
-      destination: "S0002",
-      include_alternatives: true,
-      avoid_congestion: true,
-    });
-    expect(calledUrl()).toContain("include_alternatives=true");
-    expect(calledUrl()).toContain("avoid_congestion=true");
+    expect(calledUrl()).not.toContain("avoid_congestion");
   });
 });
