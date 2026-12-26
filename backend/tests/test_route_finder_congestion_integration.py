@@ -1,16 +1,11 @@
 """
 tests/test_route_finder_congestion_integration.py
 
-End-to-end integration coverage for GET /route-finder's `avoid_congestion`
-query flag, driven through FastAPI's real query parsing and the real
-endpoint handler (TestClient -> find_route -> find_shortest_path ->
-RouteFinderResult response_model).
-
-Why this exists: tests/test_congestion_direct_vs_transfer.py proves the
-congestion scoring inside find_shortest_path in isolation, and the frontend
-tests prove the client *sends* the flag, but nothing proved the two ends
-meet -- `avoid_congestion=True` was recorded as having "no integration
-proof". These tests close that gap without a live database.
+Regression coverage for the `avoid_congestion` API safety gate and the
+standard `/route-finder` path, driven through FastAPI's real query parsing
+and endpoint handler. The tests verify that explicit congestion ranking is
+rejected before pathfinding and that a normal route search never writes a
+congestion sample. No live database is required.
 
 No DB, Redis, OSRM or network is used:
   * the request's get_db dependency is overridden to yield None.
@@ -39,9 +34,7 @@ from app.db import queries
 from app.db.queries import RouteDisplayInfo
 from app.db.session import get_db
 from app.main import app
-from app.routing import congestion_zones as cz
 from app.routing import graph_builder as gb
-from app.routing import pathfinder as pf
 from app.routing.osrm_client import OSRMError
 
 
@@ -140,19 +133,12 @@ def direct_only():
 
 @pytest.fixture
 def client_factory(monkeypatch):
-    """Returns build(network, ratios) -> TestClient wired to an in-memory
-    graph and deterministic congestion/DB data. Restores dependency
-    overrides afterwards."""
+    """Returns build(network) -> TestClient wired to an in-memory graph
+    and deterministic DB lookups. Restores dependency overrides afterwards."""
     previous_overrides = dict(app.dependency_overrides)
 
-    def build(network, ratios):
+    def build(network):
         monkeypatch.setattr(gb, "get_active_routes", lambda session: network["routes"])
-        monkeypatch.setattr(cz, "load_zones", lambda: [])
-        monkeypatch.setattr(
-            pf,
-            "get_congestion_ratios",
-            lambda session, day_of_week, hour_bucket: dict(ratios),
-        )
         monkeypatch.setattr(
             queries, "get_stop", lambda session, stop_id: network["stops"].get(stop_id)
         )
@@ -189,21 +175,14 @@ def client_factory(monkeypatch):
     app.dependency_overrides.update(previous_overrides)
 
 
-CONGESTED_RATIOS = {
-    ("R_A", "S1", "S2"): 1.0,
-    ("R_A", "S2", "S3"): 3.0,
-    ("R_B", "S2x", "S3"): 1.0,
-}
-
 
 # --- 1. omitting the flag keeps the documented default (false) ------------
 
 
 def test_omitting_avoid_congestion_keeps_direct_route(client_factory, direct_plus_transfer):
-    """No `avoid_congestion` in the query string -> default false. Even
-    with congestion data that would flip the choice, the direct route wins
-    by raw distance and no transfer is introduced."""
-    client = client_factory(direct_plus_transfer, CONGESTED_RATIOS)
+    """Omitting the flag preserves the standard route-search behavior.
+    The endpoint must not consult the retired congestion ranking path."""
+    client = client_factory(direct_plus_transfer)
 
     resp = client.get("/route-finder", params={"origin": "S1", "destination": "S3"})
 
@@ -216,7 +195,7 @@ def test_omitting_avoid_congestion_keeps_direct_route(client_factory, direct_plu
 def test_explicit_false_matches_omitted_default(client_factory, direct_plus_transfer):
     """The query parser must read avoid_congestion=false as false (not as
     truthy "a non-empty string"), matching the omitted-parameter behavior."""
-    client = client_factory(direct_plus_transfer, CONGESTED_RATIOS)
+    client = client_factory(direct_plus_transfer)
 
     resp = client.get(
         "/route-finder",
@@ -235,7 +214,7 @@ def test_explicit_false_matches_omitted_default(client_factory, direct_plus_tran
 def test_avoid_congestion_true_is_rejected_until_data_is_validated(
     client_factory, direct_plus_transfer
 ):
-    client = client_factory(direct_plus_transfer, CONGESTED_RATIOS)
+    client = client_factory(direct_plus_transfer)
 
     resp = client.get(
         "/route-finder",
@@ -254,7 +233,7 @@ def test_response_is_schema_valid(client_factory, direct_plus_transfer):
     itself validation; assert the documented shape is present so a future
     schema drift that still validates (e.g. dropping a defaulted field)
     is caught here too."""
-    client = client_factory(direct_plus_transfer, CONGESTED_RATIOS)
+    client = client_factory(direct_plus_transfer)
 
     resp = client.get(
         "/route-finder",
@@ -284,7 +263,7 @@ def test_response_is_schema_valid(client_factory, direct_plus_transfer):
 def test_congestion_ranking_rejection_is_independent_of_available_data(
     client_factory, direct_only
 ):
-    client = client_factory(direct_only, ratios={})
+    client = client_factory(direct_only)
 
     resp = client.get(
         "/route-finder",
@@ -298,7 +277,7 @@ def test_congestion_ranking_rejection_is_independent_of_available_data(
 def test_standard_route_search_never_records_a_congestion_sample(
     client_factory, direct_plus_transfer
 ):
-    client = client_factory(direct_plus_transfer, CONGESTED_RATIOS)
+    client = client_factory(direct_plus_transfer)
 
     resp = client.get("/route-finder", params={"origin": "S1", "destination": "S3"})
 
