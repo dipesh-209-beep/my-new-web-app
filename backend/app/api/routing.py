@@ -1,7 +1,7 @@
 import math
 import logging
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Depends, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Depends, Request, Response
 from sqlalchemy.orm import Session
 from typing import Optional
 
@@ -15,8 +15,7 @@ from app.routing.constants import (
     BOARD_WAIT_S,
     CONGESTION_LAMBDA,
 )
-from app.routing.time_buckets import day_and_bucket_for, now_in_nepal
-from app.db.session import get_db, SessionLocal
+from app.db.session import get_db
 from app.db import queries
 from app.routing.pathfinder import (
     find_shortest_path,
@@ -409,44 +408,6 @@ def _journey_fare(
     )
 
 
-def _record_leg_congestion(legs: list[RouteLeg]) -> None:
-    """Runs after the response is already sent (see BackgroundTasks in
-    find_route below), so this never adds latency to a user's search. Each
-    ride leg with OSRM road_geometry becomes one upsert into
-    segment_congestion_stats, bucketed by "now" in Nepal time -- an
-    approximation of when the underlying trip would actually happen, good
-    enough for an aggregate stat that only needs day-of-week/3-hour
-    resolution.
-
-    The duration recorded is OSRM's routing-engine estimate for the leg,
-    not a measured traffic observation -- see
-    app/routing/congestion_provenance.py.
-
-    Opens its own DB session rather than reusing the request's, since the
-    request's session is closed by the get_db dependency once the response
-    finishes -- background tasks run after that.
-    """
-    day_of_week, hour_bucket = day_and_bucket_for(now_in_nepal())
-    db = SessionLocal()
-    try:
-        for leg in legs:
-            if leg.route_id == "TRANSFER" or leg.road_geometry is None:
-                continue
-            queries.record_congestion_sample(
-                db,
-                route_id=leg.route_id,
-                from_stop_id=leg.board_stop.stop_id,
-                to_stop_id=leg.alight_stop.stop_id,
-                day_of_week=day_of_week,
-                hour_bucket=hour_bucket,
-                duration_s=leg.road_geometry["duration_s"],
-                distance_m=leg.road_geometry["distance_m"],
-            )
-        db.commit()
-    finally:
-        db.close()
-
-
 def _build_legs(
     segments: list[PathSegment],
     route_names: dict[str, str],
@@ -574,20 +535,15 @@ def walking_route(
 def find_route(
     request: Request,
     response: Response,
-    background_tasks: BackgroundTasks,
     origin: str = Query(..., description="Origin stop_id, e.g. S0198"),
     destination: str = Query(..., description="Destination stop_id, e.g. S0021"),
     avoid_congestion: bool = Query(
         False,
         description=(
-            "When true, each ride edge's distance is inflated by its "
-            "congestion ratio before direct and transfer candidates are "
-            "scored, so a heavily congested direct route can lose to a "
-            "less-congested transfer path. When false (the default), "
-            "every candidate is scored congestion-free on the same "
-            "distance-plus-transfer-penalty basis, so a discernibly "
-            "shorter or lower-transfer option wins on its own merits. "
-            "Either way, `rank_reason` on the response explains the pick."
+            "Reserved for API compatibility. Setting this to true currently "
+            "returns HTTP 503 while the underlying congestion data sources "
+            "and segment identity are validated. The default false continues "
+            "to use standard route ranking."
         ),
     ),
     include_alternatives: bool = Query(
@@ -612,9 +568,8 @@ def find_route(
         description=(
             "Maximum number of transfers (bus changes) allowed. "
             "0 = direct route only, 1 = one transfer, etc. "
-            "Applies to the Dijkstra transfer search, which runs "
-            "when no direct route exists, and also under "
-            "avoid_congestion=true even when a direct route exists. "
+            "Applies to the Dijkstra transfer search when no direct "
+            "route exists. "
             "It does not cap a direct ride. Default is unlimited."
         ),
     ),
@@ -637,6 +592,16 @@ def find_route(
     ),
     db: Session = Depends(get_db),
 ):
+    if avoid_congestion:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Congestion-aware route ranking is temporarily disabled "
+                "while its underlying data sources are validated. Retry "
+                "without avoid_congestion=true to use standard route search."
+            ),
+        )
+
     # --- STEP 1: All DB work inside the session ---
     try:
         if via:
@@ -700,7 +665,6 @@ def find_route(
         legs, result.total_distance_m
     )
     _annotate_leg_estimated_durations(legs, total_distance_source)
-    background_tasks.add_task(_record_leg_congestion, legs)
 
     alternatives: list[RouteAlternative] = []
     for alt in result.alternatives:
