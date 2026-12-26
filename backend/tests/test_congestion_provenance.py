@@ -71,7 +71,7 @@ def test_provenance_note_denies_live_and_measured():
     assert "no live" in note
     # Names the real, weaker origin rather than implying a study.
     assert "severity table" in note
-    assert "not recorded" in note
+    assert "no recorded origin" in note
     # Holds even if the note is read without the API's boolean flags.
     assert "measured" in note
     assert note.count("measured") == note.count("not measured")
