@@ -275,11 +275,28 @@ def test_congestion_ranking_rejection_is_independent_of_available_data(
 
 
 def test_standard_route_search_never_records_a_congestion_sample(
-    client_factory, direct_plus_transfer
+    client_factory, direct_plus_transfer, monkeypatch
 ):
     client = client_factory(direct_plus_transfer)
+
+    # Force a successful road-geometry response. The retired writer used to
+    # record only when this field was present, so an OSRM-failure test would
+    # not prove that the writer had been removed.
+    monkeypatch.setattr(
+        routing,
+        "get_route_geometry",
+        lambda *args, **kwargs: {
+            "distance_m": 1200.0,
+            "duration_s": 240.0,
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [[85.3145, 27.7050], [85.3050, 27.6300]],
+            },
+        },
+    )
 
     resp = client.get("/route-finder", params={"origin": "S1", "destination": "S3"})
 
     assert resp.status_code == 200
+    assert resp.json()["legs"][0]["distance_source"] == "osrm"
     assert client.record_calls == []
