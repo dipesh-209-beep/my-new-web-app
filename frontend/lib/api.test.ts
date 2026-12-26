@@ -273,21 +273,18 @@ describe("findRoute standard route params", () => {
 
   function mockSuccess() {
     (fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          found: true,
-          result: {
-            origin_stop_id: "S0001",
-            destination_stop_id: "S0002",
-            total_cost: 10,
-            transfer_count: 0,
-            legs: [],
-            fare: null,
-            alternatives: [],
-          },
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
-      )
+      jsonResponse({
+        found: true,
+        result: {
+          origin_stop_id: "S0001",
+          destination_stop_id: "S0002",
+          total_cost: 10,
+          transfer_count: 0,
+          legs: [],
+          fare: null,
+          alternatives: [],
+        },
+      })
     );
   }
 
