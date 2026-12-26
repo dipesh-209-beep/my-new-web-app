@@ -12,10 +12,12 @@ const HOUR_BUCKETS = [0, 3, 6, 9, 12, 15, 18, 21];
 // Shown when the API didn't send a provenance note (e.g. an older cached
 // response). Kept here so the disclosure can never be silently absent.
 const FALLBACK_PROVENANCE_NOTE =
-  "Estimated, not measured. Congestion values are derived from OSRM free-flow " +
-  "durations and a static severity table whose origin is not recorded — there " +
-  "is no live or real-time traffic feed, and a green segment does not guarantee " +
-  "a clear road.";
+  "Estimated, not measured. This legacy aggregate may contain OSRM baseline " +
+  "estimates, older route-search OSRM durations, and synthetic demo values. " +
+  "Row-level provenance was not preserved, so these sources cannot be " +
+  "reliably distinguished. There is no live or real-time traffic feed. " +
+  "Severity bands are heuristic, not calibrated traffic levels, and a green " +
+  "segment does not guarantee a clear road.";
 
 function formatHour(hour: number): string {
   const period = hour < 12 ? "AM" : "PM";
