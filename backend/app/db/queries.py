@@ -446,9 +446,9 @@ def get_congestion_ratios(
 ) -> dict[tuple[str, str, str], float]:
     """(route_id, from_stop_id, to_stop_id) -> congestion_ratio for every
     segment with data at this (day_of_week, hour_bucket). Thin wrapper
-    around get_congestion_stats for callers (routing/pathfinder.py) that
-    just need the ratio to weight graph edges, not the full ORM row --
-    used by find_shortest_path(..., avoid_congestion=True).
+    around get_congestion_stats for the retained internal pathfinder helper.
+    The public /route-finder API currently rejects avoid_congestion=True
+    pending provenance and observation validation.
     """
     ratios: dict[tuple[str, str, str], float] = {}
     for stat, free_flow_duration_s in get_congestion_stats(
