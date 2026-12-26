@@ -12,14 +12,12 @@ interface UseRouteSearchResult {
    * ignores it (and returns no alternatives) whenever viaIds is
    * non-empty -- see findRoute's `via` param doc.
    *
-   * avoidCongestion: when true, the backend may prefer a less-congested
-   * transfer route over a congested direct one. Defaults to false, so
-   * existing callers keep the direct-route-first behavior. */
+   * Congestion-aware ranking is temporarily disabled until its data sources
+   * are validated. Route searches therefore send only the standard parameters. */
   search: (
     originId: string,
     destinationId: string,
-    viaIds?: string[],
-    avoidCongestion?: boolean
+    viaIds?: string[]
   ) => Promise<void>;
   retry: () => void;
   reset: () => void;
@@ -42,7 +40,6 @@ export function useRouteSearch(): UseRouteSearchResult {
     originId: string;
     destinationId: string;
     viaIds: string[];
-    avoidCongestion: boolean;
   } | null>(null);
 
   // Guards against a slow earlier search overwriting a faster later one
@@ -52,11 +49,10 @@ export function useRouteSearch(): UseRouteSearchResult {
   async function search(
     originId: string,
     destinationId: string,
-    viaIds: string[] = [],
-    avoidCongestion = false
+    viaIds: string[] = []
   ) {
     const requestId = ++requestIdRef.current;
-    lastSearchRef.current = { originId, destinationId, viaIds, avoidCongestion };
+    lastSearchRef.current = { originId, destinationId, viaIds };
     setLoading(true);
     setLoadingStage("searching");
     setError(null);
@@ -68,7 +64,6 @@ export function useRouteSearch(): UseRouteSearchResult {
         destination: destinationId,
         include_alternatives: true,
         via: viaIds,
-        avoid_congestion: avoidCongestion,
       });
       if (requestIdRef.current !== requestId) return;
 
@@ -103,7 +98,7 @@ export function useRouteSearch(): UseRouteSearchResult {
   function retry() {
     const params = lastSearchRef.current;
     if (params) {
-      search(params.originId, params.destinationId, params.viaIds, params.avoidCongestion);
+      search(params.originId, params.destinationId, params.viaIds);
     }
   }
 

@@ -12,10 +12,12 @@ const HOUR_BUCKETS = [0, 3, 6, 9, 12, 15, 18, 21];
 // Shown when the API didn't send a provenance note (e.g. an older cached
 // response). Kept here so the disclosure can never be silently absent.
 const FALLBACK_PROVENANCE_NOTE =
-  "Estimated, not measured. Congestion values are derived from OSRM free-flow " +
-  "durations and a static severity table whose origin is not recorded — there " +
-  "is no live or real-time traffic feed, and a green segment does not guarantee " +
-  "a clear road.";
+  "Estimated, not measured. This legacy aggregate may contain OSRM baseline " +
+  "estimates, older route-search OSRM durations, and synthetic demo values. " +
+  "Row-level provenance was not preserved, so these sources cannot be " +
+  "reliably distinguished. There is no live or real-time traffic feed. " +
+  "Severity bands are heuristic, not calibrated traffic levels, and a green " +
+  "segment does not guarantee a clear road.";
 
 function formatHour(hour: number): string {
   const period = hour < 12 ? "AM" : "PM";
@@ -115,9 +117,9 @@ export default function CongestionPanel({
           <p className="text-xs text-ink-secondary">{provenanceNote}</p>
 
           <p className="text-xs text-ink-tertiary">
-            Shown as an overlay only — it doesn&apos;t re-rank the routes below. Lines are drawn
-            straight between each segment&apos;s two stops, not along roads; route search
-            (&ldquo;Avoid congested routes&rdquo;) also uses area zones that aren&apos;t drawn here.
+            Reference overlay only. These derived estimates are not used to rank route results.
+            Lines are drawn straight between each segment&apos;s two stops, not along roads.
+            Congestion-aware route ranking is temporarily disabled pending data validation.
           </p>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">

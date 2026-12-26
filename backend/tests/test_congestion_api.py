@@ -200,7 +200,7 @@ def test_congestion_response_declares_derived_not_live_provenance(client, monkey
     # ...and name the real, weaker origin rather than implying a study:
     # the severity table's provenance is not recorded in this repository.
     assert "severity table" in note
-    assert "origin" in note and "not recorded" in note
+    assert "origin" in note and "no recorded origin" in note
 
 
 def test_congestion_provenance_note_never_claims_a_measured_study(client, monkeypatch):

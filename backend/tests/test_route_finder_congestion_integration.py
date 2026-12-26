@@ -1,16 +1,11 @@
 """
 tests/test_route_finder_congestion_integration.py
 
-End-to-end integration coverage for GET /route-finder's `avoid_congestion`
-query flag, driven through FastAPI's real query parsing and the real
-endpoint handler (TestClient -> find_route -> find_shortest_path ->
-RouteFinderResult response_model).
-
-Why this exists: tests/test_congestion_direct_vs_transfer.py proves the
-congestion scoring inside find_shortest_path in isolation, and the frontend
-tests prove the client *sends* the flag, but nothing proved the two ends
-meet -- `avoid_congestion=True` was recorded as having "no integration
-proof". These tests close that gap without a live database.
+Regression coverage for the `avoid_congestion` API safety gate and the
+standard `/route-finder` path, driven through FastAPI's real query parsing
+and endpoint handler. The tests verify that explicit congestion ranking is
+rejected before pathfinding and that a normal route search never writes a
+congestion sample. No live database is required.
 
 No DB, Redis, OSRM or network is used:
   * the request's get_db dependency is overridden to yield None.
@@ -24,9 +19,7 @@ No DB, Redis, OSRM or network is used:
     are stubbed deterministically.
   * OSRM geometry is forced to raise, so the handler takes its documented
     straight-line fallback instead of calling out over the network.
-  * the background congestion recorder opens its own SessionLocal; that
-    factory is replaced with a no-op so the post-response task touches no
-    database.
+  * a spy confirms standard route searches never write congestion samples.
 
 The endpoint handler itself is not patched: only external infrastructure
 and nondeterministic data sources are overridden.
@@ -41,9 +34,7 @@ from app.db import queries
 from app.db.queries import RouteDisplayInfo
 from app.db.session import get_db
 from app.main import app
-from app.routing import congestion_zones as cz
 from app.routing import graph_builder as gb
-from app.routing import pathfinder as pf
 from app.routing.osrm_client import OSRMError
 
 
@@ -75,16 +66,6 @@ def make_route(route_id, stops, bidirectional=True, status="active"):
         is_bidirectional=bidirectional,
         status=status,
     )
-
-
-class _NoopSession:
-    """Stand-in for the background recorder's self-opened SessionLocal()."""
-
-    def commit(self):
-        pass
-
-    def close(self):
-        pass
 
 
 def _display_info(network, route_ids):
@@ -152,19 +133,12 @@ def direct_only():
 
 @pytest.fixture
 def client_factory(monkeypatch):
-    """Returns build(network, ratios) -> TestClient wired to an in-memory
-    graph and deterministic congestion/DB data. Restores dependency
-    overrides afterwards."""
+    """Returns build(network) -> TestClient wired to an in-memory graph
+    and deterministic DB lookups. Restores dependency overrides afterwards."""
     previous_overrides = dict(app.dependency_overrides)
 
-    def build(network, ratios):
+    def build(network):
         monkeypatch.setattr(gb, "get_active_routes", lambda session: network["routes"])
-        monkeypatch.setattr(cz, "load_zones", lambda: [])
-        monkeypatch.setattr(
-            pf,
-            "get_congestion_ratios",
-            lambda session, day_of_week, hour_bucket: dict(ratios),
-        )
         monkeypatch.setattr(
             queries, "get_stop", lambda session, stop_id: network["stops"].get(stop_id)
         )
@@ -179,38 +153,36 @@ def client_factory(monkeypatch):
             lambda session, ids: _display_info(network, ids),
         )
         monkeypatch.setattr(queries, "fare_for_distance", lambda session, km: None)
-        monkeypatch.setattr(queries, "record_congestion_sample", lambda *a, **k: None)
+        record_calls = []
+        monkeypatch.setattr(
+            queries, "record_congestion_sample",
+            lambda *a, **k: record_calls.append((a, k)),
+        )
 
         # OSRM is down: the handler must fall back, never reach the network.
         def _no_osrm(*args, **kwargs):
             raise OSRMError("OSRM disabled in tests")
 
         monkeypatch.setattr(routing, "get_route_geometry", _no_osrm)
-        monkeypatch.setattr(routing, "SessionLocal", lambda: _NoopSession())
 
         app.dependency_overrides[get_db] = lambda: None
-        return TestClient(app)
+        client = TestClient(app)
+        client.record_calls = record_calls
+        return client
 
     yield build
     app.dependency_overrides.clear()
     app.dependency_overrides.update(previous_overrides)
 
 
-CONGESTED_RATIOS = {
-    ("R_A", "S1", "S2"): 1.0,
-    ("R_A", "S2", "S3"): 3.0,
-    ("R_B", "S2x", "S3"): 1.0,
-}
-
 
 # --- 1. omitting the flag keeps the documented default (false) ------------
 
 
 def test_omitting_avoid_congestion_keeps_direct_route(client_factory, direct_plus_transfer):
-    """No `avoid_congestion` in the query string -> default false. Even
-    with congestion data that would flip the choice, the direct route wins
-    by raw distance and no transfer is introduced."""
-    client = client_factory(direct_plus_transfer, CONGESTED_RATIOS)
+    """Omitting the flag preserves the standard route-search behavior.
+    The endpoint must not consult the retired congestion ranking path."""
+    client = client_factory(direct_plus_transfer)
 
     resp = client.get("/route-finder", params={"origin": "S1", "destination": "S3"})
 
@@ -223,7 +195,7 @@ def test_omitting_avoid_congestion_keeps_direct_route(client_factory, direct_plu
 def test_explicit_false_matches_omitted_default(client_factory, direct_plus_transfer):
     """The query parser must read avoid_congestion=false as false (not as
     truthy "a non-empty string"), matching the omitted-parameter behavior."""
-    client = client_factory(direct_plus_transfer, CONGESTED_RATIOS)
+    client = client_factory(direct_plus_transfer)
 
     resp = client.get(
         "/route-finder",
@@ -236,33 +208,21 @@ def test_explicit_false_matches_omitted_default(client_factory, direct_plus_tran
     assert [leg["route_id"] for leg in body["legs"]] == ["R_A"]
 
 
-# --- 2 & 3. the flag reaches congestion-aware routing and can pick the
-#            transfer over the otherwise-preferred direct route ----------
+# --- 2. unvalidated congestion ranking must be blocked -------------------
 
 
-def test_avoid_congestion_true_prefers_the_transfer(client_factory, direct_plus_transfer):
-    """Identical graph and congestion data as the default test above, but
-    avoid_congestion=true: the congested R_A S2->S3 leg must lose to the
-    S2/S2x walk transfer onto R_B. This is the end-to-end proof that the
-    HTTP query parameter actually reaches find_shortest_path's
-    congestion-aware scoring."""
-    client = client_factory(direct_plus_transfer, CONGESTED_RATIOS)
+def test_avoid_congestion_true_is_rejected_until_data_is_validated(
+    client_factory, direct_plus_transfer
+):
+    client = client_factory(direct_plus_transfer)
 
     resp = client.get(
         "/route-finder",
         params={"origin": "S1", "destination": "S3", "avoid_congestion": "true"},
     )
 
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["transfer_count"] == 1
-    route_ids = [leg["route_id"] for leg in body["legs"]]
-    assert route_ids == ["R_A", "TRANSFER", "R_B"]
-
-    transfer_leg = body["legs"][1]
-    assert transfer_leg["route_name"] == "Transfer (walk)"
-    assert transfer_leg["board_stop"]["stop_id"] == "S2"
-    assert transfer_leg["alight_stop"]["stop_id"] == "S2x"
+    assert resp.status_code == 503
+    assert "temporarily disabled" in resp.json()["detail"]
 
 
 # --- 4. the response is a valid RouteFinderResult -------------------------
@@ -273,11 +233,11 @@ def test_response_is_schema_valid(client_factory, direct_plus_transfer):
     itself validation; assert the documented shape is present so a future
     schema drift that still validates (e.g. dropping a defaulted field)
     is caught here too."""
-    client = client_factory(direct_plus_transfer, CONGESTED_RATIOS)
+    client = client_factory(direct_plus_transfer)
 
     resp = client.get(
         "/route-finder",
-        params={"origin": "S1", "destination": "S3", "avoid_congestion": "true"},
+        params={"origin": "S1", "destination": "S3", "avoid_congestion": "false"},
     )
 
     assert resp.status_code == 200
@@ -300,37 +260,43 @@ def test_response_is_schema_valid(client_factory, direct_plus_transfer):
 # --- 5. failures / missing optional data never hide a viable direct route -
 
 
-def test_avoid_congestion_with_no_congestion_data_keeps_direct(
-    client_factory, direct_plus_transfer
+def test_congestion_ranking_rejection_is_independent_of_available_data(
+    client_factory, direct_only
 ):
-    """avoid_congestion=true but the congestion source returns nothing:
-    missing data must degrade to free flow, not delete the direct route."""
-    client = client_factory(direct_plus_transfer, ratios={})
+    client = client_factory(direct_only)
 
     resp = client.get(
         "/route-finder",
         params={"origin": "S1", "destination": "S3", "avoid_congestion": "true"},
     )
 
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["transfer_count"] == 0
-    assert [leg["route_id"] for leg in body["legs"]] == ["R_A"]
+    assert resp.status_code == 503
+    assert "temporarily disabled" in resp.json()["detail"]
 
 
-def test_transfer_search_failure_keeps_a_viable_direct_route(client_factory, direct_only):
-    """avoid_congestion=true on a network where no transfer exists: the
-    Dijkstra transfer search raises NoRouteFoundError, and the handler must
-    still return the viable direct route (pathfinder's direct-fallback
-    branch) rather than a 404."""
-    client = client_factory(direct_only, ratios={})
+def test_standard_route_search_never_records_a_congestion_sample(
+    client_factory, direct_plus_transfer, monkeypatch
+):
+    client = client_factory(direct_plus_transfer)
 
-    resp = client.get(
-        "/route-finder",
-        params={"origin": "S1", "destination": "S3", "avoid_congestion": "true"},
+    # Force a successful road-geometry response. The retired writer used to
+    # record only when this field was present, so an OSRM-failure test would
+    # not prove that the writer had been removed.
+    monkeypatch.setattr(
+        routing,
+        "get_route_geometry",
+        lambda *args, **kwargs: {
+            "distance_m": 1200.0,
+            "duration_s": 240.0,
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [[85.3145, 27.7050], [85.3050, 27.6300]],
+            },
+        },
     )
 
+    resp = client.get("/route-finder", params={"origin": "S1", "destination": "S3"})
+
     assert resp.status_code == 200
-    body = resp.json()
-    assert body["transfer_count"] == 0
-    assert [leg["route_id"] for leg in body["legs"]] == ["R_A"]
+    assert resp.json()["total_distance_source"] == "osrm"
+    assert client.record_calls == []

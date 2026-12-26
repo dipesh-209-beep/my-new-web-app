@@ -1,6 +1,6 @@
 # Kathmandu Bus Route Finder
 
-A web-based public transport navigation system for the Kathmandu Valley. Riders enter an origin and destination stop and get a direct or multi-transfer bus route — with road-following geometry, walking connections, and historical traffic-congestion overlays — rendered on an interactive map.
+A web-based public transport navigation system for the Kathmandu Valley. Riders enter an origin and destination stop and get a direct or multi-transfer bus route — with road-following geometry, walking connections, and an experimental, estimate-only congestion reference overlay — rendered on an interactive map.
 
 BE Minor Project — Department of Electronics & Computer Engineering, IOE Pulchowk Campus.
 
@@ -20,8 +20,8 @@ Kathmandu's public bus network has no unified digital route-finding tool — rid
 - Walking path from the user's location (or a chosen point) to the nearest stop
 - Interactive Leaflet map: colored polylines per route leg (dashed for walking transfers), distinct origin/destination/transfer markers, and a legend
 - Road-following route geometry via OSRM (falls back to straight-line segments if OSRM is unavailable)
-- Historical traffic-congestion overlay — a toggleable panel showing free-flow/moderate/heavy congestion by day-of-week and time-of-day bucket, colored on the map
-- Congestion-aware routing (`avoid_congestion`) and up to 2 route alternatives (`include_alternatives`) on `/route-finder`, alongside the primary result
+- Experimental congestion-reference overlay — a toggleable panel showing derived estimates by day-of-week and time-of-day bucket, with explicit not-measured provenance
+- Congestion-aware route ranking is temporarily disabled pending validation of data sources and segment matching; `/route-finder` still supports up to 2 standard route alternatives (`include_alternatives`)
 - Distance-banded fare lookup (`GET /fare`), returned automatically alongside every `/route-finder` result
 - FastAPI backend with NetworkX-based graph routing
 - PostgreSQL + PostGIS spatial data layer
@@ -40,7 +40,7 @@ flowchart LR
     BE --> OSRM[OSRM driving + foot instances]
 ```
 
-The frontend calls the FastAPI backend over REST. The backend builds an in-memory NetworkX graph from the `stops`/`routes`/`route_stops` tables to find direct or multi-transfer paths (with optional `via` waypoints and a `max_transfers` cap), then optionally enriches each ride leg with road-following geometry from OSRM before returning the result. Ride legs are recorded in the background afterwards to build up the historical congestion dataset. The graph is cached in memory per worker process and rebuilt lazily: a `graph_meta` table holds a version counter that every admin write bumps, and every request cheaply checks it against what the current process last built from -- so cache invalidation works correctly even across multiple worker processes/replicas, not just the one that happened to handle a given admin write.
+The frontend calls the FastAPI backend over REST. The backend builds an in-memory NetworkX graph from the `stops`/`routes`/`route_stops` tables to find direct or multi-transfer paths (with optional `via` waypoints and a `max_transfers` cap), then optionally enriches each ride leg with road-following geometry from OSRM before returning the result. Route searches do not create congestion samples. The congestion panel is a read-only reference view over existing derived aggregates; it is not measured or live traffic and does not affect route ranking. The graph is cached in memory per worker process and rebuilt lazily: a `graph_meta` table holds a version counter that every admin write bumps, and every request cheaply checks it against what the current process last built from -- so cache invalidation works correctly even across multiple worker processes/replicas, not just the one that happened to handle a given admin write.
 
 ## Tech Stack
 
@@ -200,10 +200,10 @@ Interactive OpenAPI/Swagger docs are available at `http://localhost:8000/docs` o
 | GET | `/routes` | List routes | — |
 | GET | `/routes/{route_id}` | Route detail | — |
 | GET | `/routes/{route_id}/stops` | Ordered stops on a route | — |
-| GET | `/route-finder` | Find a route between an origin and destination `stop_id` (direct, else multi-transfer up to `max_transfers`, with optional `via` waypoints; `avoid_congestion`/`include_alternatives` query params) | — |
+| GET | `/route-finder` | Find a route between an origin and destination `stop_id` (direct or multi-transfer up to `max_transfers`, with optional `via` waypoints and `include_alternatives`; `avoid_congestion=true` returns HTTP 503 while ranking is disabled) | — |
 | GET | `/walking-route` | Foot-profile route between two coordinates (e.g. to the nearest stop) | — |
 | GET | `/fare` | Distance-banded fare lookup | — |
-| GET | `/congestion` | Historical congestion by day-of-week / hour-bucket (defaults to now, Nepal time) | — |
+| GET | `/congestion` | Existing derived congestion reference estimates by day-of-week / hour-bucket (not live or measured) | — |
 | GET | `/congestion/buckets` | The fixed set of valid hour buckets | — |
 | POST | `/stops` | Create a stop | `require_admin` |
 | POST | `/routes` | Create a route | `require_admin` |
@@ -223,7 +223,7 @@ For a given origin/destination `stop_id` pair, `backend/app/routing/pathfinder.p
 1. **Direct route search** — scans every active route for one that contains both stops (checking all occurrences, so loop routes work correctly), and, if the route is marked bidirectional, both directions of travel. If more than one direct route qualifies, the shortest by distance wins. A direct route always wins over a multi-route path.
 2. **Transfer search (fallback)** — if no direct route exists, falls back to a NetworkX Dijkstra shortest-path search over a graph where each ride node is `(stop_id, route_id, sequence_no)` (so repeated stops on loop routes stay distinct), with `board`/`alight`/`ride` edges per route and `walk` edges between different physical stops within `INTERCHANGE_DISTANCE` (200 m) of each other. Boarding a route costs a fixed `TRANSFER_PENALTY` (3000, in the same distance units as edge weights) so Dijkstra prefers fewer transfers over marginal distance savings.
 3. **Geometry** — each ride leg's stop sequence is sent to OSRM as waypoints (thinned to a minimum 80 m spacing to avoid OSRM zig-zagging between nearly-adjacent stops) to get road-following polylines; walking transfer legs are rendered as straight lines by the frontend.
-4. **Congestion recording** — after the response is sent, each ride leg with real OSRM geometry is recorded as a sample into `segment_congestion_stats`, bucketed by day-of-week and 3-hour time bucket (Nepal time), feeding the `/congestion` endpoint.
+4. **Congestion reference data** — route searches do not record samples. `/congestion` reads legacy and pre-seeded aggregate rows; their source is derived and may include OSRM baselines or legacy values. They are not field observations and are not used to rank routes. `avoid_congestion=true` returns HTTP 503 until the evidence and collection pipeline are validated.
 
 The routing graph is cached per worker process and rebuilt automatically whenever a `graph_meta.version` bump (from any admin write that changes graph shape, or a manual `/graph/reload` call) is newer than what that process last built from -- see [System Architecture](#system-architecture) above.
 
@@ -498,7 +498,7 @@ check and is what CI uses for a compile-only build.
 
 ## Known Limitations
 
-- No real-time bus location/GPS tracking or live schedules — routing is based on the static stop/route dataset, and the congestion overlay is historical (day-of-week/time-bucket averages), not live traffic.
+- No real-time bus location/GPS tracking or live schedules. The congestion reference overlay is derived, not field-measured or live, and is not used in route ranking.
 - Route geometry depends on OSRM being reachable; without it, legs fall back to straight-line segments.
 - Dataset coverage and field verification vary by record — see `data/README.md` / `data/processed/README.md` for current caveats (e.g. fare figures are a desk estimate, not yet field-verified).
 - The application audit log is not tamper-proof against direct database access; see [Auditing](#auditing) for the specific gaps.
@@ -511,7 +511,7 @@ check and is what CI uses for a compile-only build.
 Potential future work:
 
 - Real-time bus location tracking
-- Live traffic-aware routing (beyond the current historical congestion overlay)
+- Validated, observation-backed congestion-aware routing
 - ETA estimation
 - Expanded dataset coverage
 - Route reliability metrics

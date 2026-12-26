@@ -227,26 +227,30 @@ free-text `operator` column (e.g. "Local Microbus") still describes who
 runs it. Don't assume a null `operator_id` means missing data that needs
 fixing — check `operator` first before treating it as an issue.
 
-## Traffic congestion
+## Congestion reference data and routing status
 
-`GET /route-finder` records a background sample (day-of-week + 3-hour Nepal-time
-bucket, duration/distance from OSRM) for every ride leg that got real road
-geometry, upserting into `segment_congestion_stats`. `GET /congestion`
-(optionally with `day_of_week`/`hour` query params, defaulting to "now") reads
-those aggregates back and classifies each segment as `free_flow`, `moderate`,
-or `heavy` based on `avg_duration_s / free_flow_duration_s`. `GET
-/congestion/buckets` exposes the fixed set of valid hour buckets. The table
-can also be pre-populated with `scripts/seed_congestion_stats.py` — seeded
-rows are flagged `is_seeded=true` so real samples aren't confused with them.
-See `app/api/congestion.py` and `app/routing/time_buckets.py`.
+`GET /congestion` is a read-only endpoint over the existing
+`segment_congestion_stats` aggregate. It classifies the stored ratio
+`avg_duration_s / free_flow_duration_s` as `free_flow`, `moderate`, or
+`heavy`, and returns provenance flags that explicitly say the values are
+not live or measured. The aggregate may contain OSRM-derived baselines and
+legacy rows from earlier versions. `is_seeded` is a seed-versus-upsert
+marker, not provenance; it does not prove that a row is observed traffic.
+`GET /congestion/buckets` exposes the fixed 3-hour bucket starts.
 
-These aggregates also feed routing itself: `GET /route-finder`'s
-`avoid_congestion` flag weights the transfer-search fallback's ride
-edges by current historical congestion instead of raw distance alone
-(direct routes are unaffected — a direct route always wins regardless).
-See `app/routing/graph_builder.py`'s congestion/duration weight
-functions and `tests/test_congestion_weight_fn.py` /
-`tests/test_duration_weight_fn.py` / `tests/test_congestion_zones.py`.
+Current safety behavior:
+- `GET /route-finder` no longer records durations from search requests.
+- `avoid_congestion=true` returns HTTP 503 until source provenance, directed
+  adjacent-stop segment identity, and a genuine observation workflow are
+  validated. Standard route search remains available.
+- `scripts/seed_demo_congestion.py` is disabled. It must not write synthetic
+  severity-derived durations into the shared aggregate.
+- `scripts/seed_congestion_stats.py` remains a baseline seeder. Its OSRM
+  values are routing-engine estimates, not measurements.
+
+See `app/api/congestion.py`, `app/routing/congestion_provenance.py`,
+`tests/test_route_finder_congestion_integration.py`, and
+`tests/test_congestion_provenance.py`.
 
 ## Stop positioning (stop markers onto route geometry)
 
@@ -308,9 +312,9 @@ Some tests in `tests/` (e.g. `test_stops.py`) require a live database and will s
 Routing/pathfinder unit tests live in `tests/test_routing.py` and
 `tests/test_pathfinder_alternatives.py` (route alternatives: `alternate_direct_route`,
 `shortest_distance`, `fastest_estimated`). `tests/test_congestion_weight_fn.py`,
-`tests/test_duration_weight_fn.py`, and `tests/test_congestion_zones.py` cover the
-edge-weighting functions behind `avoid_congestion` and the `fastest_estimated`
-alternative. `tests/test_stop_positioning_adversarial.py` pins down the
+`tests/test_duration_weight_fn.py`, and `tests/test_congestion_zones.py` cover
+internal congestion-weighting helpers retained for controlled tests; the API
+currently blocks congestion-aware route ranking. `tests/test_stop_positioning_adversarial.py` pins down the
 stop-placement edge cases -- closed-loop / ring-road routes (Baneshwor stop
 tie breaks), snap-radius-constrained OSRM failures, and monotonic-cursor
 regressions -- so the fallback heuristics can't silently regress.
@@ -319,8 +323,8 @@ regressions -- so the fallback heuristics can't silently regress.
 
 `tests/test_stops_api.py`, `tests/test_route_finder_api.py`, and
 `tests/test_route_geometry_api.py` are DB-backed integration tests for
-`GET /stops`/`GET /stops/{stop_id}`, `GET /route-finder` (including
-`avoid_congestion`/`include_alternatives`), and `GET /routes/{route_id}/geometry`
+`GET /stops`/`GET /stops/{stop_id}`, `GET /route-finder` (including the disabled `avoid_congestion=true` guard and
+`include_alternatives`), and `GET /routes/{route_id}/geometry`
 respectively — same live-database caveat as `test_stops.py` above.
 
 ## Inspecting the live database

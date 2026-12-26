@@ -1,15 +1,15 @@
-"""One-off (safe to re-run) script to seed segment_congestion_stats with a
-baseline duration/distance for every consecutive stop-pair on every active
-route, so GET /congestion isn't empty before real search traffic has had
-time to populate it organically (see api/routing.py::_record_leg_congestion).
+"""One-off (safe to re-run) script to seed segment_congestion_stats with an
+OSRM reference baseline for every consecutive stop-pair on every active
+route. Route searches no longer populate this table with request-time data;
+the baseline is an estimate, not an observation of a bus trip.
 
 Makes exactly one OSRM call per consecutive stop-pair (not per time
 bucket -- see queries.seed_congestion_baseline, which fans that one
 duration out to all 7 days x 8 hour-buckets). For a network with a few
 hundred routes and a handful of stops each, that's on the order of a few
 thousand OSRM calls total, a few seconds each at most -- fine to run
-as a one-off, and safe to re-run any time (existing rows, seeded or real,
-are never overwritten -- see ON CONFLICT DO NOTHING in
+as a one-off, and safe to re-run any time (existing rows are never
+overwritten -- see ON CONFLICT DO NOTHING in
 queries.seed_congestion_baseline).
 
 Run from backend/:  python3 scripts/seed_congestion_stats.py

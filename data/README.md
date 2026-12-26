@@ -57,9 +57,12 @@ inside it.
   traffic feed anywhere in this project; every congestion value the app
   serves is derived from OSRM durations and/or this table.
 - `is_seeded = false` on a `segment_congestion_stats` row does **not** mean
-  "measured": the demo seeder writes synthetic values through the same path.
-  See `backend/app/routing/congestion_provenance.py` for the single registry
-  of congestion sources.
+  "measured". Earlier versions of the demo seeder wrote synthetic values
+  through the same aggregate path; that script is now disabled. Earlier route
+  searches also wrote OSRM estimates, not actual bus observations. The current
+  route finder does not write samples. Existing rows are not retroactively
+  relabelled because their precise source cannot be reconstructed from this
+  schema. See `backend/app/routing/congestion_provenance.py`.
 
 Do not describe these tables as a "study" or as "measured" without first
 recording their real source in `raw/README.md` (and updating `LICENSING.md`).

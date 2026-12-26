@@ -1,16 +1,14 @@
 """
 api/congestion.py
 
-GET /congestion — historical congestion stats for a given day-of-week /
-hour-bucket, defaulting to "right now" in Nepal time.
+GET /congestion — read-only classification of existing congestion reference
+aggregates for a day-of-week / hour-bucket, defaulting to Nepal time.
 
-Data comes from segment_congestion_stats, an aggregate table upserted by
-api/routing.py with OSRM-derived durations (see _record_leg_congestion) and
-optionally pre-populated by scripts/seed_congestion_stats.py. These are
-routing-engine estimates, not measured traffic -- see
-app/routing/congestion_provenance.py. This endpoint is pure read: it
-classifies each row's congestion_ratio into a CongestionLevel and returns
-it, plus a provenance block describing what the numbers are not, no writes.
+The aggregate may contain legacy OSRM-derived and synthetic values, as well
+as OSRM baseline estimates inserted by scripts/seed_congestion_stats.py.
+The current route-finder does not write samples. The values are not measured
+traffic; see app/routing/congestion_provenance.py. This endpoint performs no
+writes and returns a provenance block with the classification.
 """
 
 from fastapi import APIRouter, Query, Depends
@@ -32,10 +30,10 @@ from app.schemas import (
 router = APIRouter(tags=["congestion"])
 settings = get_settings()
 
-# Ratio thresholds for avg_duration_s / free_flow_duration_s. Tuned to be
-# forgiving of GPS/OSRM noise on short segments (a 90s hop naturally has
-# more relative jitter than a 10-minute one) -- adjust here only; every
-# consumer reads the classification off the API, not the raw ratio.
+# Display thresholds for avg_duration_s / free_flow_duration_s retained from
+# the earlier implementation. They are heuristic bands, not thresholds
+# calibrated against independent bus/traffic observations; they are not used
+# for route ranking while congestion-aware ranking is disabled.
 _MODERATE_RATIO = 1.15
 _HEAVY_RATIO = 1.5
 

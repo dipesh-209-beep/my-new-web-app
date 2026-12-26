@@ -71,18 +71,16 @@ def test_provenance_note_denies_live_and_measured():
     assert "no live" in note
     # Names the real, weaker origin rather than implying a study.
     assert "severity table" in note
-    assert "not recorded" in note
+    assert "no recorded origin" in note
     # Holds even if the note is read without the API's boolean flags.
     assert "measured" in note
     assert note.count("measured") == note.count("not measured")
 
 
 def test_shipped_scores_csv_has_no_measured_source():
-    """The demo seeder's manifest must not label its rows measured either:
-    its scores come from the same unrecorded-origin table as the zones, and
-    the durations it writes are synthetic. Located beside congestion_zones.csv
-    because both are derived from congestion_loss_table.csv and are mounted
-    into the backend's data directory."""
+    """The shipped stop-score manifest must not label any derived severity
+    score as measured. Its rows come from the same unrecorded-origin table
+    as the zones and are located beside the congestion data files."""
     zones_path = Path(get_settings().CONGESTION_ZONES_PATH)
     scores_path = zones_path.parent / "stop_congestion_scores.csv"
     assert scores_path.is_file(), f"expected {scores_path}"
@@ -94,3 +92,11 @@ def test_shipped_scores_csv_has_no_measured_source():
     assert sources <= {"severity_table_unverified", "fallback_average"}, (
         f"unexpected scores source values: {sources}"
     )
+
+
+
+def test_demo_congestion_seeder_is_disabled():
+    from scripts.seed_demo_congestion import main
+
+    with pytest.raises(SystemExit, match="Disabled"):
+        main()
