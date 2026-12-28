@@ -203,7 +203,7 @@ fi
 cat >> "$out_restore_sql" <<EOF
 
 -- Transfer restored application objects without changing extension members.
-DO \\$restore_owner\\$
+DO \$restore_owner\$
 DECLARE
     old_owner oid := '$DB_MAINTENANCE_USER'::regrole;
     new_owner name := '$DB_USER';
@@ -316,7 +316,7 @@ BEGIN
         EXECUTE format('ALTER LARGE OBJECT %s OWNER TO %I', item.oid, new_owner);
     END LOOP;
 END
-\\$restore_owner\\$;
+\$restore_owner\$;
 EOF
 
 echo "==> restoring transactionally and assigning application-object ownership to $DB_USER"
