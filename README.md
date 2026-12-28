@@ -499,11 +499,13 @@ inspects the role state, provisions or resets the local-only maintenance
 role when the application login is still a superuser, demotes the application
 login, and verifies both role attributes and host-auth rules before taking a
 backup or applying migrations. An unexpected state fails closed. Backup
-verification and restore use the maintenance role for scratch databases;
-the restore utility returns object ownership to `ktm_bus` transactionally.
-CI tests fresh-volume initialization, restricted-role migrations/import,
-full backup restore, ownership transfer, and rejection of maintenance-role
-TCP authentication.
+backup and restore use the maintenance role so PostGIS extension-owned
+schemas are included and can be recreated. Restore runs in one transaction:
+ordinary application objects are transferred to `ktm_bus`, while extension
+members retain their extension ownership (PostgreSQL does not permit a blanket
+ownership reassignment of those objects). CI tests fresh-volume initialization,
+restricted-role migrations/import, full backup restore, application-object
+ownership transfer, and rejection of maintenance-role TCP authentication.
 
 ### Subsequent production releases
 
