@@ -258,9 +258,12 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install the committed dependency graph
         run: npm ci
-      - name: Apply npm's compatible security fixes to the lockfile
+      - name: Refresh compatible dependency versions in the lockfile
+        # npm audit fix currently trips an Arborist edgesOut error on this
+        # dependency graph. npm update uses the normal semver resolver without
+        # forcing major versions or mutating package.json ranges.
         continue-on-error: true
-        run: npm audit fix --package-lock-only --ignore-scripts
+        run: npm update --package-lock-only --ignore-scripts
       - name: Check the refreshed lockfile can be installed
         continue-on-error: true
         run: npm ci
