@@ -168,6 +168,12 @@ class RestoreSafetyTests(unittest.TestCase):
         self.assertIn("ktm_bus_maintenance", commands[target_restore])
         self.assertTrue(any("createdb" in cmd and "ktm_bus_maintenance" in cmd for cmd in commands))
         self.assertTrue(any("dropdb" in cmd and "ktm_bus_maintenance" in cmd for cmd in commands))
+        serialized = json.dumps(commands)
+        self.assertNotIn("test-secret", serialized, "database password must not reach Docker CLI arguments")
+        self.assertFalse(any(
+            "-e" in cmd and any(value.startswith("PGPASSWORD=") for value in cmd)
+            for cmd in commands
+        ), "password must be sourced inside the database container, not passed to docker exec -e")
 
     def test_invalid_database_name_is_rejected_before_docker_is_called(self) -> None:
         result = self.run_restore(DB_NAME="target'; DROP DATABASE targetdb; --")
