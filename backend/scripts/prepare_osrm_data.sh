@@ -1,83 +1,105 @@
 #!/usr/bin/env bash
-# Prepares nepal-latest.osrm (driving) and nepal-latest-foot.osrm (walking)
-# for the osrm/osrm-foot services in docker-compose.yml.
+# Prepare Nepal driving and foot OSRM MLD datasets for docker-compose.yml.
+# The extraction image is pinned to the same digest as the runtime services.
+# Geofabrik publishes an MD5 sidecar over HTTPS; preserve it beside the PBF
+# so later runs verify this exact snapshot, not a changing "latest" checksum.
 #
-# Replaces the manual wget/osrm-extract/osrm-partition/osrm-customize/mv
-# sequence in backend/README.md ("6. (Optional) Road-network route
-# geometry via OSRM") with one idempotent command. Safe to re-run: any
-# stage whose output already exists is skipped, so a partial or repeated
-# run just picks up where it left off. Does not touch the DB, schema, or
-# app code -- this only produces the two .osrm file sets docker-compose.yml
-# already expects at backend/nepal-latest*.osrm*.
-#
-# Usage (from repo root or backend/):
+# Usage:
 #   backend/scripts/prepare_osrm_data.sh
-#   backend/scripts/prepare_osrm_data.sh --force   # rebuild even if outputs exist
+#   backend/scripts/prepare_osrm_data.sh --force  # refresh PBF and both profiles
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BACKEND_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$BACKEND_DIR"
 
 FORCE=0
-if [[ "${1:-}" == "--force" ]]; then
+if [[ $# -gt 0 && "$1" == "--force" ]]; then
   FORCE=1
+elif [[ $# -gt 0 ]]; then
+  echo "usage: $0 [--force]" >&2
+  exit 2
 fi
 
 PBF="nepal-latest.osm.pbf"
-PBF_URL="http://download.geofabrik.de/asia/nepal-latest.osm.pbf"
+PBF_MD5="$PBF.md5"
+PBF_URL="https://download.geofabrik.de/asia/nepal-latest.osm.pbf"
 CAR_OSRM="nepal-latest.osrm"
 FOOT_OSRM="nepal-latest-foot.osrm"
-OSRM_IMAGE="osrm/osrm-backend"
+# Keep this identical to the OSRM image digest in docker-compose.yml.
+OSRM_IMAGE="osrm/osrm-backend@sha256:af5d4a83fb90086a43b1ae2ca22872e6768766ad5fcbb07a29ff90ec644ee409"
 
 run_osrm() {
-  docker run --rm -t -v "${BACKEND_DIR}:/data" "$OSRM_IMAGE" "$@"
+  docker run --rm -t -v "$BACKEND_DIR:/data" "$OSRM_IMAGE" "$@"
 }
 
-exists() {
-  [[ "$FORCE" -eq 0 && -e "$1" ]]
+download_pbf() {
+  local tmpdir
+  tmpdir="$(mktemp -d)"
+  trap 'rm -rf "$tmpdir"' RETURN
+  echo "-- downloading Nepal OSM extract and checksum over HTTPS"
+  wget --https-only -O "$tmpdir/$PBF" "$PBF_URL"
+  wget --https-only -O "$tmpdir/$PBF_MD5" "$PBF_URL.md5"
+  (cd "$tmpdir" && md5sum --check "$PBF_MD5")
+  mv "$tmpdir/$PBF" "$PBF"
+  mv "$tmpdir/$PBF_MD5" "$PBF_MD5"
+  trap - RETURN
+  rmdir "$tmpdir"
 }
 
-echo "== OSRM data prep (backend/) =="
+mld_complete() {
+  local base="$1"
+  local suffix
+  for suffix in "" ".properties" ".partition" ".cells" ".mldgr"; do
+    [[ -s "$base$suffix" ]] || return 1
+  done
+}
 
-# 1. Source data
-if exists "$PBF"; then
-  echo "-- ${PBF} already present, skipping download"
+prepare_profile() {
+  local output="$1"
+  local output_base="$2"
+  local profile="$3"
+  local label="$4"
+
+  if [[ "$FORCE" -eq 0 ]] && mld_complete "$output"; then
+    echo "-- $label MLD data is complete, skipping"
+    return
+  fi
+
+  echo "-- rebuilding $label profile (incomplete outputs or --force)"
+  rm -f "$output" "$output".*
+  if [[ "$label" == "driving" ]]; then
+    run_osrm osrm-extract -p "$profile" "/data/$PBF"
+  else
+    run_osrm osrm-extract -p "$profile" "/data/$PBF" --output "/data/$output_base"
+  fi
+  run_osrm osrm-partition "/data/$output"
+  run_osrm osrm-customize "/data/$output"
+
+  if ! mld_complete "$output"; then
+    echo "error: $label MLD preprocessing did not produce all required files for $output" >&2
+    exit 1
+  fi
+}
+
+echo "== OSRM Nepal data preparation (backend/) =="
+
+if [[ "$FORCE" -eq 1 || ! -s "$PBF" ]]; then
+  download_pbf
+elif [[ -s "$PBF_MD5" ]]; then
+  echo "-- verifying the saved checksum for $PBF"
+  md5sum --check "$PBF_MD5"
 else
-  echo "-- downloading ${PBF}"
-  wget -O "$PBF" "$PBF_URL"
+  echo "error: $PBF exists but its original checksum file is missing." >&2
+  echo "       Run this script with --force to download and verify a fresh extract." >&2
+  exit 1
 fi
 
-# 2. Driving profile (nepal-latest.osrm)
-if exists "${CAR_OSRM}"; then
-  echo "-- ${CAR_OSRM} already present, skipping car extract/partition/customize"
-else
-  echo "-- extracting car profile"
-  run_osrm osrm-extract -p /opt/car.lua "/data/${PBF}"
-  echo "-- partitioning car profile"
-  run_osrm osrm-partition "/data/${CAR_OSRM}"
-  echo "-- customizing car profile"
-  run_osrm osrm-customize "/data/${CAR_OSRM}"
-fi
-
-# 3. Foot profile (nepal-latest-foot.osrm). osrm-extract's --output takes a
-#    base path (no .osrm suffix) so the same .pbf can be extracted under a
-#    second name without clobbering the car outputs above -- no manual
-#    mv/rename step required (see docs/profiles.md: "You can extract the
-#    same OSM file with different profiles by specifying an output path").
-if exists "${FOOT_OSRM}"; then
-  echo "-- ${FOOT_OSRM} already present, skipping foot extract/partition/customize"
-else
-  echo "-- extracting foot profile"
-  run_osrm osrm-extract -p /opt/foot.lua "/data/${PBF}" --output "/data/${FOOT_OSRM%.osrm}"
-  echo "-- partitioning foot profile"
-  run_osrm osrm-partition "/data/${FOOT_OSRM}"
-  echo "-- customizing foot profile"
-  run_osrm osrm-customize "/data/${FOOT_OSRM}"
-fi
+prepare_profile "$CAR_OSRM" "nepal-latest" /opt/car.lua "driving"
+prepare_profile "$FOOT_OSRM" "nepal-latest-foot" /opt/foot.lua "foot"
 
 echo "== done =="
-echo "car:  ${BACKEND_DIR}/${CAR_OSRM}"
-echo "foot: ${BACKEND_DIR}/${FOOT_OSRM}"
-echo "Next: docker compose up -d osrm osrm-foot"
+echo "car:  $BACKEND_DIR/$CAR_OSRM"
+echo "foot: $BACKEND_DIR/$FOOT_OSRM"
+echo "Next: make up-prod (production) or docker compose up -d osrm osrm-foot (development)"
