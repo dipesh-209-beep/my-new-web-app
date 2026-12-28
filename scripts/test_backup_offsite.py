@@ -90,10 +90,14 @@ elif args[0] == "check":
     if os.environ.get("MOCK_RCLONE_CHECK_FAIL") == "1":
         print("simulated remote verification failure", file=sys.stderr)
         raise SystemExit(25)
-    source = Path(args[-2])
-    target = remote_file(args[-1])
-    if not target.is_file() or target.read_bytes() != source.read_bytes():
+    source_dir = Path(args[-2])
+    target_dir = remote_file(args[-1])
+    source_files = [item for item in source_dir.iterdir() if item.is_file()]
+    if not source_dir.is_dir() or len(source_files) != 1 or not target_dir.is_dir():
         raise SystemExit(26)
+    target = target_dir / source_files[0].name
+    if not target.is_file() or target.read_bytes() != source_files[0].read_bytes():
+        raise SystemExit(28)
 else:
     print("unexpected rclone command: " + args[0], file=sys.stderr)
     raise SystemExit(27)
