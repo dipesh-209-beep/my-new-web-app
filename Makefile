@@ -340,8 +340,9 @@ certs: backend-env-check
 	[ -n "$$domain" ] || { echo "usage: make certs DOMAIN=<PUBLIC_HOST> EMAIL=<address>" >&2; exit 2; }; \
 	[ -n "$$email" ] || { echo "EMAIL is required for certificate expiry notices" >&2; exit 2; }; \
 	set -a; . ./.env; set +a; \
-	[ "$$domain" = "$$PUBLIC_HOST" ] || { echo "DOMAIN ($$domain) must equal PUBLIC_HOST ($$PUBLIC_HOST) in .env" >&2; exit 1; }; \
-	getent ahosts "$$domain" >/dev/null || { echo "DNS lookup failed for $$domain; configure its public A/AAAA records first" >&2; exit 1; }; \
+	[ "$domain" = "$PUBLIC_HOST" ] || { echo "DOMAIN ($domain) must equal PUBLIC_HOST ($PUBLIC_HOST) in .env" >&2; exit 1; }; \
+	[ ! -e deploy/certbot/live/current/fullchain.pem ] || { echo "A certificate already exists; use make renew-certs instead of switching the live proxy to ACME bootstrap mode." >&2; exit 1; }; \
+	getent ahosts "$domain" >/dev/null || { echo "DNS lookup failed for $domain; configure its public A/AAAA records first" >&2; exit 1; }; \
 	mkdir -p deploy/certbot deploy/certbot-webroot; \
 	echo "Starting HTTP-only ACME proxy. Ensure public inbound TCP/80 reaches this host."; \
 	$(ACME_COMPOSE) up -d --no-deps proxy; \
