@@ -284,41 +284,8 @@ prod-check: backend-env-check
 	@$(ACME_COMPOSE) config --quiet && echo "    ACME bootstrap Compose model ok"
 	@echo "==> public hostname and CORS origins"
 	@set -euo pipefail; set -a; . ./.env; set +a; \
-	python3 - "$$PUBLIC_HOST" "$$PUBLIC_CORS_ORIGINS" <<'PY'
-import ipaddress, re, sys
-from urllib.parse import urlsplit
-host, raw_origins = sys.argv[1], sys.argv[2]
-if not host or host.startswith(("change_me", "example.")) or host in {"localhost", "127.0.0.1"}:
-    raise SystemExit("PUBLIC_HOST must be the real public DNS hostname")
-try:
-    host.encode("idna")
-except UnicodeError as exc:
-    raise SystemExit(f"PUBLIC_HOST is not a valid IDN hostname: {exc}")
-if len(host) > 253 or any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label) for label in host.split(".")):
-    raise SystemExit("PUBLIC_HOST must be a hostname only, without scheme, port, path or wildcard")
-try:
-    ipaddress.ip_address(host)
-except ValueError:
-    pass
-else:
-    raise SystemExit("PUBLIC_HOST must be a DNS hostname for this HTTP-01 certificate workflow")
-origins = [item.strip() for item in raw_origins.split(",") if item.strip()]
-if not origins:
-    raise SystemExit("PUBLIC_CORS_ORIGINS must contain at least one exact HTTPS origin")
-for origin in origins:
-    parsed = urlsplit(origin)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
-        raise SystemExit(f"Invalid production CORS origin {origin!r}; use an exact https://origin with no path")
-    if parsed.hostname.lower() in {"localhost", "127.0.0.1", "example.com", "example.org", "example.net"}:
-        raise SystemExit(f"Production CORS origin is a placeholder or loopback address: {origin!r}")
-    try:
-        addr = ipaddress.ip_address(parsed.hostname)
-    except ValueError:
-        addr = None
-    if addr and (addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_unspecified):
-        raise SystemExit(f"Production CORS origin must not use a private or loopback IP: {origin!r}")
-print(f"    hostname and {len(origins)} HTTPS origin(s) look structurally valid")
-PY
+	python3 scripts/check_public_endpoints.py "$$PUBLIC_HOST" "$$PUBLIC_CORS_ORIGINS"
+	@getent ahosts "$$(grep -E '^PUBLIC_HOST=' .env | cut -d= -f2-)" >/dev/null || { echo "PUBLIC_HOST does not resolve in the host DNS resolver; configure public A/AAAA records" >&2; exit 1; }
 	@echo "==> certificate files and hostname"
 	@test -s deploy/certbot/live/current/fullchain.pem || { echo "missing Certbot live/current/fullchain.pem; run make certs DOMAIN=... EMAIL=..." >&2; exit 1; }
 	@test -s deploy/certbot/live/current/privkey.pem || { echo "missing Certbot live/current/privkey.pem; run make certs DOMAIN=... EMAIL=..." >&2; exit 1; }
