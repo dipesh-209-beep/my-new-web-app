@@ -18,9 +18,9 @@
 #     refuses to dump from a newer server with an older client. Running
 #     inside the container guarantees the versions match, and means the
 #     script works on a machine with no PostgreSQL client at all.
-#   * The password is passed via PGPASSWORD inside the container's
-#     environment, never as a command-line argument. Arguments are
-#     visible in `ps` to every process on the host.
+#   * The password is read from the database container's existing
+#     POSTGRES_PASSWORD environment and exported only inside its exec shell;
+#     it is never copied into a Docker CLI argument or the host process list.
 #   * Every backup is checked with `pg_restore --list`, then actually restored
 #     into a uniquely named temporary database. This exercises the restore SQL
 #     and data loading without touching the source database.
@@ -91,7 +91,7 @@ docker_db \
 # succeeds the archive is structurally valid and can actually be read
 # back; if it fails, the file on disk is a truncated stream.
 echo "==> verifying archive"
-if ! docker exec -i -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
+if ! docker_db \
         pg_restore --list < "$out.tmp" > /dev/null 2>"$out.verify.log"; then
     echo "error: archive did not verify; keeping the log at $out.verify.log" >&2
     cat "$out.verify.log" >&2
@@ -110,7 +110,7 @@ if ! docker_db \
     exit 1
 fi
 verify_db_created=1
-if ! docker exec -i -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
+if ! docker_db \
         pg_restore --exit-on-error --username "$DB_MAINTENANCE_USER" --dbname "$verify_db" \
                    --no-owner --no-privileges < "$out.tmp" > /dev/null 2>"$out.restore.log"; then
     echo "error: archive could not be restored into the temporary verification database" >&2
@@ -125,7 +125,7 @@ echo "==> actual restore verification passed"
 
 mv "$out.tmp" "$out"
 chmod 600 "$out"
-entries="$(docker exec -i -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
+entries="$(docker_db \
     pg_restore --list < "$out" | grep -c '^[0-9]' || true)"
 size="$(du -h "$out" | cut -f1)"
 echo "==> ok: $size, $entries table-of-contents entries"
