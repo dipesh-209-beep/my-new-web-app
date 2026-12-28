@@ -171,7 +171,7 @@ if ! docker exec -i -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
     exit 1
 fi
 if ! docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
-        dropdb --if-exists --username "$DB_USER" "$verify_db"; then
+        dropdb --if-exists --username "$DB_MAINTENANCE_USER" "$verify_db"; then
     echo "error: could not remove the temporary restore-verification database" >&2
     exit 1
 fi
