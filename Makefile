@@ -331,7 +331,7 @@ prod-migrate: prod-check
 	if [ -n "$$($(PROD_COMPOSE) ps --status running -q backend)" ]; then was_backend=1; fi; \
 	echo "==> stopping public ingress and API workers for the migration maintenance window"; \
 	$(PROD_COMPOSE) stop proxy backend; \
-	if ! $(MAKE) backup; then \
+	if ! $(SCRIPTS)/backup.sh; then \
 	  echo "Backup verification failed; no migration was applied." >&2; \
 	  if [ "$$was_proxy" = 1 ] && [ "$$was_backend" = 1 ]; then \
 	    echo "Restarting the previously running API/proxy stack." >&2; \
