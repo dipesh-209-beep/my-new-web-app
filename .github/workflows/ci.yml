@@ -117,6 +117,25 @@ jobs:
           print("application role is non-superuser; migration/backup CREATEDB capability is retained")
           PY
       - run: alembic upgrade head
+      - name: Verify full backup restore works without app superuser privileges
+        working-directory: .
+        env:
+          PGPASSWORD: ktm_bus_dev
+        run: |
+          set -euo pipefail
+          db_container="$(docker ps --filter ancestor=postgis/postgis:15-3.4 --format '{{.ID}}' | head -n 1)"
+          test -n "$db_container"
+          scratch="role_restore_ci_${GITHUB_RUN_ID}"
+          dump="$(mktemp)"
+          cleanup() {
+            docker exec -e PGPASSWORD="$PGPASSWORD" "$db_container" dropdb --if-exists --username ktm_bus "$scratch" >/dev/null 2>&1 || true
+            rm -f "$dump"
+          }
+          trap cleanup EXIT
+          docker exec -e PGPASSWORD="$PGPASSWORD" "$db_container" pg_dump --username ktm_bus --dbname ktm_bus_route_finder --format custom --no-owner --no-privileges > "$dump"
+          docker exec -e PGPASSWORD="$PGPASSWORD" "$db_container" createdb --username ktm_bus "$scratch"
+          docker exec -i -e PGPASSWORD="$PGPASSWORD" "$db_container" pg_restore --exit-on-error --single-transaction --username ktm_bus --dbname "$scratch" --no-owner --no-privileges < "$dump"
+          echo "full dump and scratch restore passed with the restricted application role"
       - name: Load sample dataset (data/processed/*_clean.csv)
         # Several tests assert against real stop/route IDs from the
         # shipped dataset (see their docstrings: "...and sample data
