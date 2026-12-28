@@ -125,7 +125,7 @@ if ! docker exec -i -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
 fi
 rm -f "$out.restore.log"
 docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
-    dropdb --if-exists --username "$DB_USER" "$verify_db"
+    dropdb --if-exists --username "$DB_MAINTENANCE_USER" "$verify_db"
 verify_db_created=0
 echo "==> actual restore verification passed"
 
