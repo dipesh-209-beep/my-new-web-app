@@ -61,6 +61,9 @@ if tool == "psql":
         print("routes=1")
         raise SystemExit(0)
     if database == "targetdb" and "--single-transaction" in command:
+        sql = sys.stdin.read()
+        with open(os.environ["MOCK_RESTORE_SQL"], "w", encoding="utf-8") as output:
+            output.write(sql)
         if os.environ.get("MOCK_TARGET_SQL_FAIL") == "1":
             print("simulated target transaction failure", file=sys.stderr)
             raise SystemExit(1)
@@ -119,6 +122,7 @@ class RestoreSafetyTests(unittest.TestCase):
             "DB_USER": "ktm_bus",
             "DB_CONTAINER": "mockdb",
             "MOCK_DOCKER_LOG": str(self.log),
+            "MOCK_RESTORE_SQL": str(self.root / "restore.sql"),
         })
 
     def tearDown(self) -> None:
@@ -169,7 +173,12 @@ class RestoreSafetyTests(unittest.TestCase):
         self.assertTrue(any("createdb" in cmd and "ktm_bus_maintenance" in cmd for cmd in commands))
         self.assertTrue(any("dropdb" in cmd and "ktm_bus_maintenance" in cmd for cmd in commands))
         serialized = json.dumps(commands)
-        self.assertIn("deptype = 'e'", serialized, "PostGIS extension-owned relations must not make an empty target look populated")
+        sql = (self.root / "restore.sql").read_text(encoding="utf-8")
+        self.assertIn("DO $restore_owner$", sql)
+        self.assertIn("deptype = 'e'", sql, "extension members must remain with the extension owner")
+        self.assertIn("ALTER TABLE", sql, "application table ownership must be transferred")
+        self.assertIn("ALTER SEQUENCE", sql, "application sequence ownership must be transferred")
+        self.assertNotIn("REASSIGN OWNED", sql, "blanket reassignment is unsafe for PostGIS extension members")
         self.assertNotIn("test-secret", serialized, "database password must not reach Docker CLI arguments")
         self.assertFalse(any(
             "-e" in cmd and any(value.startswith("PGPASSWORD=") for value in cmd)
@@ -200,7 +209,7 @@ class RestoreSafetyTests(unittest.TestCase):
     def test_target_restore_and_ownership_transfer_roll_back_as_one_transaction(self) -> None:
         result = self.run_restore(MOCK_TARGET_SQL_FAIL="1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("restore or ownership transfer failed", result.stderr)
+        self.assertIn("restore or application-object ownership transfer failed", result.stderr)
         commands = self.commands()
         self.assertTrue(any(
             "psql" in cmd and self.command_dbname(cmd) == "targetdb" and "--single-transaction" in cmd
