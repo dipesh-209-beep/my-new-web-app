@@ -12,7 +12,6 @@ function run(env) {
     ...process.env,
     NEXT_PUBLIC_API_BASE_URL: "",
     ALLOW_DEFAULT_API_BASE: "",
-    ALLOW_LOCAL_API_BASE: "",
     ...env,
   };
   try {
@@ -41,11 +40,14 @@ describe("check-api-base", () => {
     expect(stdout).toContain("API base = https://api.example.com");
   });
 
-  it("rejects a loopback base unless explicitly allowed", () => {
-    expect(run({ NEXT_PUBLIC_API_BASE_URL: "http://localhost:8000" }).code).toBe(1);
-    expect(
-      run({ NEXT_PUBLIC_API_BASE_URL: "http://localhost:8000", ALLOW_LOCAL_API_BASE: "1" }).code,
-    ).toBe(0);
+  it("rejects plain HTTP API origins in production bundles", () => {
+    const { code, stderr } = run({ NEXT_PUBLIC_API_BASE_URL: "http://api.example.com" });
+    expect(code).toBe(1);
+    expect(stderr).toContain("must use https");
+  });
+
+  it("rejects loopback API origins in production bundles", () => {
+    expect(run({ NEXT_PUBLIC_API_BASE_URL: "https://localhost:8000" }).code).toBe(1);
   });
 
   it("rejects a malformed base", () => {
