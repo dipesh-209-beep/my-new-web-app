@@ -270,7 +270,7 @@ jobs:
         # package ranges; no stale lock or registry metadata is reused.
         continue-on-error: true
         run: |
-          rm -f package-lock.json
+          rm -rf node_modules package-lock.json
           npm install --package-lock-only --ignore-scripts
       - name: Check the regenerated lockfile can be installed
         continue-on-error: true
