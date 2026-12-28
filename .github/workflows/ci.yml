@@ -242,8 +242,9 @@ jobs:
 
 
   dependency-lock-refresh:
-    # Temporary, PR-branch-only resolver pass. It emits an artifact so the
-    # reviewed lockfile can be committed explicitly, not pushed by CI.
+    # Temporary, PR-branch-only lockfile remediation pass. It updates only
+    # versions already allowed by package.json and publishes the result for
+    # review; CI never pushes a generated lockfile directly.
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'fix/production-deployment-hardening' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     defaults:
@@ -253,34 +254,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install the committed dependency graph
         run: npm ci
-      - name: Inspect npm registry versions and refresh resolver cache
-        run: |
-          npm cache clean --force
-          for package in vitest cross-spawn minimatch parse5 postcss-selector-parser vite zod typescript-eslint; do
-            printf '%s latest: ' "$package"
-            npm view "$package" version
-          done
-      - name: Regenerate lockfile from declared package ranges
-        # Resolve afresh from package.json without forcing majors or changing
-        # package ranges; no stale lock or registry metadata is reused.
-        continue-on-error: true
-        run: |
-          rm -rf node_modules package-lock.json
-          npm install --package-lock-only --ignore-scripts
-      - name: Check the regenerated lockfile can be installed
-        continue-on-error: true
+      - name: Apply non-breaking fixes from the npm advisory database
+        # Keep package.json ranges and major versions unchanged. npm updates
+        # only the lockfile here; review and commit the generated result.
+        run: npm audit fix --package-lock-only
+      - name: Verify the updated lockfile is reproducible
         run: npm ci
-      - name: Report refreshed dependency audit
+      - name: Audit production and development dependency trees
         continue-on-error: true
         run: |
           npm audit --json > npm-audit.json || true
           npm audit --omit=dev --audit-level=moderate
-          npm audit --audit-level=high
+          npm audit --audit-level=moderate
       - name: Publish refreshed lockfile for review
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
