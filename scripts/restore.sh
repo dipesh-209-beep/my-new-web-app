@@ -33,12 +33,17 @@ done
 
 DB_NAME="${DB_NAME:-ktm_bus_route_finder}"
 DB_USER="${DB_USER:-ktm_bus}"
+DB_MAINTENANCE_USER="${DB_MAINTENANCE_USER:-ktm_bus_maintenance}"
 DB_CONTAINER="${DB_CONTAINER:-ktm_bus_db}"
 
 # DB_NAME is used in SQL as a string literal and as a PostgreSQL database
 # identifier. Keep it deliberately simple rather than accepting arbitrary SQL.
 if [[ ! "$DB_NAME" =~ ^[A-Za-z_][A-Za-z0-9_]{0,62}$ ]]; then
     echo "error: DB_NAME must be a simple PostgreSQL identifier (1-63 letters, digits or underscores)" >&2
+    exit 2
+fi
+if [[ ! "$DB_USER" =~ ^[A-Za-z_][A-Za-z0-9_]{0,62}$ || ! "$DB_MAINTENANCE_USER" =~ ^[A-Za-z_][A-Za-z0-9_]{0,62}$ || "$DB_USER" == "$DB_MAINTENANCE_USER" ]]; then
+    echo "error: DB_USER and DB_MAINTENANCE_USER must be distinct simple PostgreSQL role names" >&2
     exit 2
 fi
 
@@ -90,15 +95,16 @@ out="$(mktemp)"
 out_toc="${out}.toc"
 out_list="${out}.list"
 out_error="${out}.error"
+out_restore_sql="${out}.restore.sql"
 verify_db=""
 verify_db_created=0
 cleanup() {
     if [[ "$verify_db_created" == "1" ]]; then
         echo "warning: removing leftover restore-verification database '$verify_db'" >&2
         docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
-            dropdb --if-exists --username "$DB_USER" "$verify_db" >/dev/null 2>&1 || true
+            dropdb --if-exists --username "$DB_MAINTENANCE_USER" "$verify_db" >/dev/null 2>&1 || true
     fi
-    rm -f "$out" "$out_toc" "$out_list" "$out_error"
+    rm -f "$out" "$out_toc" "$out_list" "$out_error" "$out_restore_sql"
 }
 trap cleanup EXIT
 
@@ -151,13 +157,13 @@ fi
 verify_db="${DB_NAME:0:25}_restore_verify_$(date -u +%H%M%S)_$$"
 echo "==> test-restoring archive into temporary database $verify_db"
 if ! docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
-        createdb --username "$DB_USER" --template=template_postgis "$verify_db"; then
+        createdb --username "$DB_MAINTENANCE_USER" "$verify_db"; then
     echo "error: could not create the temporary restore-verification database" >&2
     exit 1
 fi
 verify_db_created=1
 if ! docker exec -i -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
-        pg_restore --exit-on-error --single-transaction --username "$DB_USER" \
+        pg_restore --exit-on-error --single-transaction --username "$DB_MAINTENANCE_USER" \
                    --dbname "$verify_db" --no-owner --no-privileges \
                    < "$FILE" > /dev/null 2> "$out_error"; then
     echo "error: incoming archive failed a full restore into the temporary database" >&2
@@ -180,14 +186,21 @@ if [[ "$rows" != "0" ]]; then
     }
 fi
 
-echo "==> restoring transactionally (--clean drops objects that are in the way)"
+echo "==> preparing the restore SQL and ownership transfer"
 if ! docker exec -i -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
-        pg_restore --username "$DB_USER" --dbname "$DB_NAME" \
-                   --clean --if-exists --exit-on-error --single-transaction \
-                   --no-owner --no-privileges < "$FILE"; then
+        pg_restore --clean --if-exists --no-owner --no-privileges --file - < "$FILE" > "$out_restore_sql"; then
+    echo "error: could not generate restore SQL from the validated archive" >&2
+    exit 1
+fi
+printf '\nREASSIGN OWNED BY %s TO %s;\n' "$DB_MAINTENANCE_USER" "$DB_USER" >> "$out_restore_sql"
+
+echo "==> restoring in one transaction and returning object ownership to $DB_USER"
+if ! docker exec -i -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
+        psql --set=ON_ERROR_STOP=1 --single-transaction --username "$DB_MAINTENANCE_USER" \
+             --dbname "$DB_NAME" < "$out_restore_sql"; then
     echo >&2
-    echo "error: the restore transaction failed; do not start the application until the target is inspected." >&2
-    echo "       pg_restore used --single-transaction so PostgreSQL should roll back the failed restore." >&2
+    echo "error: restore or ownership transfer failed; PostgreSQL rolled back the transaction." >&2
+    echo "       Do not start the application until the target database is inspected." >&2
     exit 1
 fi
 
