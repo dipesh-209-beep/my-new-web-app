@@ -60,6 +60,11 @@ if tool == "psql":
     if "routes=" in query:
         print("routes=1")
         raise SystemExit(0)
+    if database == "targetdb" and "--single-transaction" in command:
+        if os.environ.get("MOCK_TARGET_SQL_FAIL") == "1":
+            print("simulated target transaction failure", file=sys.stderr)
+            raise SystemExit(1)
+        raise SystemExit(0)
     raise SystemExit(0)
 
 if tool == "pg_restore":
@@ -154,13 +159,15 @@ class RestoreSafetyTests(unittest.TestCase):
         )
         target_restore = next(
             i for i, cmd in enumerate(commands)
-            if "pg_restore" in cmd and self.command_dbname(cmd) == "targetdb" and "--clean" in cmd
+            if "psql" in cmd and self.command_dbname(cmd) == "targetdb" and "--single-transaction" in cmd
         )
         self.assertLess(verification_restore, target_restore)
         self.assertIn("--single-transaction", commands[verification_restore])
         self.assertIn("--single-transaction", commands[target_restore])
-        self.assertTrue(any("createdb" in cmd for cmd in commands))
-        self.assertTrue(any("dropdb" in cmd for cmd in commands))
+        self.assertIn("ktm_bus_maintenance", commands[verification_restore])
+        self.assertIn("ktm_bus_maintenance", commands[target_restore])
+        self.assertTrue(any("createdb" in cmd and "ktm_bus_maintenance" in cmd for cmd in commands))
+        self.assertTrue(any("dropdb" in cmd and "ktm_bus_maintenance" in cmd for cmd in commands))
 
     def test_invalid_database_name_is_rejected_before_docker_is_called(self) -> None:
         result = self.run_restore(DB_NAME="target'; DROP DATABASE targetdb; --")
@@ -182,6 +189,16 @@ class RestoreSafetyTests(unittest.TestCase):
         commands = self.commands()
         self.assertTrue(any("dropdb" in cmd for cmd in commands), "temporary DB should be cleaned up")
         self.assertFalse(any("pg_restore" in cmd and self.command_dbname(cmd) == "targetdb" for cmd in commands))
+
+    def test_target_restore_and_ownership_transfer_roll_back_as_one_transaction(self) -> None:
+        result = self.run_restore(MOCK_TARGET_SQL_FAIL="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("restore or ownership transfer failed", result.stderr)
+        commands = self.commands()
+        self.assertTrue(any(
+            "psql" in cmd and self.command_dbname(cmd) == "targetdb" and "--single-transaction" in cmd
+            for cmd in commands
+        ))
 
     def test_nonempty_target_is_refused_before_verification_or_restore(self) -> None:
         result = self.run_restore(MOCK_TARGET_ROWS="3")
