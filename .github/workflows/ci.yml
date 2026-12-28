@@ -128,35 +128,50 @@ jobs:
         # root since import_data.py resolves paths relative to it.
         working-directory: .
         run: python data/scripts/import_data.py
-      - name: Verify full backup and restore with local-only maintenance role
+      - name: Exercise production backup and restore scripts with split DB roles
         working-directory: .
-        env:
-          PGPASSWORD: ktm_bus_dev
         run: |
           set -euo pipefail
-          db_container="$(docker ps --filter ancestor=postgis/postgis:15-3.4 --format '{{.ID}}' | head -n 1)"
+          db_container="$(docker ps --filter ancestor=postgis/postgis:15-3.4 --format '{{.Names}}' | head -n 1)"
           test -n "$db_container"
           scratch="role_restore_ci_${GITHUB_RUN_ID}"
-          dump="$(mktemp)"
+          backup_dir="$(mktemp -d)"
+          db_exec() {
+            docker exec -i "$db_container" sh -c \
+              'export PGPASSWORD="${POSTGRES_PASSWORD:?}"; exec "$@"' sh "$@"
+          }
           cleanup() {
-            docker exec -e PGPASSWORD="$PGPASSWORD" "$db_container" dropdb --if-exists --username ktm_bus_maintenance "$scratch" >/dev/null 2>&1 || true
-            rm -f "$dump"
+            db_exec dropdb --if-exists --username ktm_bus_maintenance "$scratch" >/dev/null 2>&1 || true
+            rm -rf "$backup_dir"
           }
           trap cleanup EXIT
-          # The API role can dump its own database but cannot create databases or restore C extensions.
-          docker exec -e PGPASSWORD="$PGPASSWORD" "$db_container" pg_dump --username ktm_bus --dbname ktm_bus_route_finder --format custom --no-owner --no-privileges > "$dump"
-          docker exec -e PGPASSWORD="$PGPASSWORD" "$db_container" createdb --username ktm_bus_maintenance "$scratch"
-          docker exec -i -e PGPASSWORD="$PGPASSWORD" "$db_container" pg_restore --exit-on-error --single-transaction --username ktm_bus_maintenance --dbname "$scratch" --no-owner --no-privileges < "$dump"
-          # Transfer restored ownership to the app role, then prove it can run DDL.
-          docker exec -e PGPASSWORD="$PGPASSWORD" "$db_container" psql --set=ON_ERROR_STOP=1 --username ktm_bus_maintenance --dbname "$scratch" -c "ALTER DATABASE $scratch OWNER TO ktm_bus"
-          docker exec -e PGPASSWORD="$PGPASSWORD" "$db_container" psql --set=ON_ERROR_STOP=1 --username ktm_bus_maintenance --dbname "$scratch" -c "REASSIGN OWNED BY ktm_bus_maintenance TO ktm_bus"
-          docker exec -e PGPASSWORD="$PGPASSWORD" "$db_container" psql --set=ON_ERROR_STOP=1 --username ktm_bus --dbname "$scratch" -c "ALTER TABLE stops ADD COLUMN restore_reassign_ci integer; ALTER TABLE stops DROP COLUMN restore_reassign_ci"
-          # Local-socket maintenance access must work; the same passwordless role must fail host/SCRAM authentication.
-          if docker exec -e PGPASSWORD=wrong "$db_container" psql --host=127.0.0.1 --set=ON_ERROR_STOP=1 --username ktm_bus_maintenance --dbname postgres -c "SELECT 1"; then
+
+          export DB_CONTAINER="$db_container"
+          export DB_NAME=ktm_bus_route_finder
+          export DB_USER=ktm_bus
+          export DB_MAINTENANCE_USER=ktm_bus_maintenance
+          export BACKUP_DIR="$backup_dir"
+
+          # Execute the actual production scripts, not a hand-copied approximation.
+          ./scripts/backup.sh
+          archive="$(find "$backup_dir" -maxdepth 1 -type f -name '*.dump' -print -quit)"
+          test -n "$archive"
+
+          # The target starts empty and is owned by the API role.
+          db_exec createdb --username ktm_bus_maintenance --owner=ktm_bus "$scratch"
+          DB_NAME="$scratch" FILE="$archive" ./scripts/restore.sh
+
+          # Verify the restored object ownership is back with the non-superuser API role.
+          db_exec psql --set=ON_ERROR_STOP=1 --username ktm_bus --dbname "$scratch" \
+            -c "ALTER TABLE stops ADD COLUMN restore_ownership_ci integer; ALTER TABLE stops DROP COLUMN restore_ownership_ci"
+
+          # Passwordless maintenance superuser must not authenticate through host TCP/SCRAM.
+          if db_exec psql --host=127.0.0.1 --set=ON_ERROR_STOP=1 \
+              --username ktm_bus_maintenance --dbname postgres -c "SELECT 1"; then
             echo "maintenance role unexpectedly authenticated over TCP" >&2
             exit 1
           fi
-          echo "full dump, scratch restore, ownership transfer and maintenance isolation passed"
+          echo "production backup and restore scripts, ownership transfer and local-only maintenance passed"
       - run: pytest
       - name: Run the TEST_REDIS_URL guard tests
         # scripts/test_check_test_redis.py lives outside backend/, so the
