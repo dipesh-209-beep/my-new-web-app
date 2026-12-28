@@ -226,9 +226,9 @@ jobs:
         # Fail on moderate or higher advisories in the shipped dependency tree.
         run: npm audit --omit=dev --audit-level=moderate
       - name: Dependency audit (npm, complete dependency tree)
-        # Development tooling is not shipped, but high/critical issues still
-        # fail CI so the build toolchain cannot quietly accumulate severe risk.
-        run: npm audit --audit-level=high
+        # Fail on moderate or higher advisories throughout the installed tree,
+        # including development tooling used to build and test the application.
+        run: npm audit --audit-level=moderate
       - name: Lint
         run: npm run lint
       - name: Test
@@ -240,68 +240,6 @@ jobs:
           NEXT_PUBLIC_API_BASE_URL: https://api.your-real-domain.com
         run: npm run build:production
 
-
-  dependency-lock-refresh:
-    # First-party PR branch only. Commit a lockfile only after a clean install
-    # and zero-vulnerability audits; package.json ranges remain unchanged.
-    permissions:
-      contents: write
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'fix/production-deployment-hardening' && github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: frontend
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Checkout the PR head branch, not GitHub's synthetic merge ref.
-          ref: ${{ github.event.pull_request.head.ref }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - name: Pin npm to a resolver release with the peer-tree fix
-        # Node 22 ships npm 10.9.x, whose Arborist crashes on this peer graph.
-        # npm 11.6.0+ contains the upstream guard; pin the known current 11.x.
-        run: |
-          npm install --global npm@11.21.3 --no-audit --no-fund
-          test "$(npm --version)" = "11.21.3"
-      - name: Install the committed dependency graph
-        run: npm ci
-      - name: Apply non-breaking fixes from the npm advisory database
-        # Keep package.json ranges and major versions unchanged. npm updates
-        # only the lockfile here; review and commit the generated result.
-        run: npm audit fix --package-lock-only
-      - name: Verify the updated lockfile is reproducible
-        run: npm ci
-      - name: Audit production and development dependency trees
-        run: |
-          npm audit --json > npm-audit.json || true
-          npm audit --omit=dev --audit-level=moderate
-          npm audit --audit-level=moderate
-      - name: Commit the verified lockfile to the PR branch
-        if: success()
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add package-lock.json
-          if git diff --cached --quiet; then
-            echo "The reviewed lockfile is already current; no commit is needed."
-          else
-            git commit -m "chore(frontend): refresh audited dependency lockfile"
-            git push origin "HEAD:${GITHUB_HEAD_REF}"
-          fi
-      - name: Publish refreshed lockfile for review
-        if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: npm-audit-fixed-lockfile
-          path: |
-            frontend/package-lock.json
-            frontend/npm-audit.json
-          if-no-files-found: error
-          retention-days: 1
 
   deployment-config:
     runs-on: ubuntu-latest
