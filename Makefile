@@ -343,31 +343,37 @@ prod-migrate: prod-check
 	  restore_previous_app || true; \
 	  exit 1; \
 	fi; \
-	role_state="$($(PROD_COMPOSE) exec -T db psql --set=ON_ERROR_STOP=1 --username ktm_bus --dbname postgres --tuples-only --no-align -c "SELECT CASE WHEN rolsuper THEN 'superuser' WHEN rolcanlogin AND rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls THEN 'restricted' ELSE 'unexpected' END FROM pg_roles WHERE rolname = 'ktm_bus'")" || { \
+	role_state="$$($(PROD_COMPOSE) exec -T db psql --set=ON_ERROR_STOP=1 --username ktm_bus --dbname postgres --tuples-only --no-align -c "SELECT CASE WHEN r.rolsuper THEN 'superuser' WHEN r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolcreatedb AND NOT r.rolcreaterole AND NOT r.rolreplication AND NOT r.rolbypassrls AND EXISTS (SELECT 1 FROM pg_roles m WHERE m.rolname = 'ktm_bus_maintenance' AND m.rolcanlogin AND m.rolsuper) THEN 'restricted' ELSE 'unexpected' END FROM pg_roles r WHERE r.rolname = 'ktm_bus'")" || { \
 	  echo "Could not inspect the ktm_bus database role; refusing schema changes." >&2; \
 	  restore_previous_app || true; \
 	  exit 1; \
 	}; \
-	case "$role_state" in \
+	case "$$role_state" in \
 	  superuser) \
-	    echo "==> removing superuser privileges from the ktm_bus application role"; \
-	    if ! $(PROD_COMPOSE) exec -T db psql --set=ON_ERROR_STOP=1 --username ktm_bus --dbname postgres -c "ALTER ROLE ktm_bus WITH LOGIN NOSUPERUSER CREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"; then \
-	      echo "Could not harden ktm_bus; refusing schema changes." >&2; \
+	    echo "==> provisioning local-only ktm_bus_maintenance and restricting the API role"; \
+	    maintenance_exists="$$($(PROD_COMPOSE) exec -T db psql --set=ON_ERROR_STOP=1 --username ktm_bus --dbname postgres --tuples-only --no-align -c "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ktm_bus_maintenance') THEN 'yes' ELSE 'no' END")" || { \
+	      echo "Could not inspect the maintenance role; refusing schema changes." >&2; \
 	      restore_previous_app || true; \
 	      exit 1; \
-	    fi ;; \
-	  restricted) echo "==> ktm_bus role already has the expected restricted privileges" ;; \
+	    }; \
+	    if [ "$$maintenance_exists" = "yes" ]; then \
+	      $(PROD_COMPOSE) exec -T db psql --set=ON_ERROR_STOP=1 --username ktm_bus --dbname postgres -c "ALTER ROLE ktm_bus_maintenance WITH LOGIN SUPERUSER PASSWORD NULL" || { echo "Could not secure the maintenance role." >&2; restore_previous_app || true; exit 1; }; \
+	    else \
+	      $(PROD_COMPOSE) exec -T db psql --set=ON_ERROR_STOP=1 --username ktm_bus --dbname postgres -c "CREATE ROLE ktm_bus_maintenance WITH LOGIN SUPERUSER PASSWORD NULL" || { echo "Could not create the maintenance role." >&2; restore_previous_app || true; exit 1; }; \
+	    fi; \
+	    $(PROD_COMPOSE) exec -T db psql --set=ON_ERROR_STOP=1 --username ktm_bus --dbname postgres -c "ALTER ROLE ktm_bus WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" || { echo "Could not restrict the ktm_bus application role." >&2; restore_previous_app || true; exit 1; } ;; \
+	  restricted) echo "==> application role is already restricted; maintenance role exists" ;; \
 	  *) \
-	    echo "Unexpected ktm_bus privilege state '$role_state'; refusing schema changes." >&2; \
+	    echo "Unexpected ktm_bus privilege state '$$role_state'; refusing schema changes." >&2; \
 	    restore_previous_app || true; \
 	    exit 1 ;; \
 	esac; \
-	role_state="$($(PROD_COMPOSE) exec -T db psql --set=ON_ERROR_STOP=1 --username ktm_bus --dbname postgres --tuples-only --no-align -c "SELECT CASE WHEN rolcanlogin AND NOT rolsuper AND rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls THEN 'restricted' ELSE 'unexpected' END FROM pg_roles WHERE rolname = 'ktm_bus'")" || { \
-	  echo "Could not verify ktm_bus privileges after hardening; leaving the application stopped." >&2; \
+	role_state="$$($(PROD_COMPOSE) exec -T db psql --set=ON_ERROR_STOP=1 --username ktm_bus_maintenance --dbname postgres --tuples-only --no-align -c "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ktm_bus' AND rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls) AND EXISTS (SELECT 1 FROM pg_authid WHERE rolname = 'ktm_bus_maintenance' AND rolcanlogin AND rolsuper AND rolpassword IS NULL) AND NOT EXISTS (SELECT 1 FROM pg_hba_file_rules WHERE type LIKE 'host%' AND auth_method = 'trust') THEN 'restricted' ELSE 'unexpected' END")" || { \
+	  echo "Could not verify local-only maintenance and restricted app-role privileges; leaving the application stopped." >&2; \
 	  exit 1; \
 	}; \
-	[ "$role_state" = "restricted" ] || { echo "ktm_bus privilege verification failed: '$role_state'; leaving the application stopped." >&2; exit 1; }; \
-	echo "==> verified ktm_bus is not superuser; CREATEDB retained only for backup/restore scratch databases"; \
+	[ "$$role_state" = "restricted" ] || { echo "Database privilege verification failed: '$$role_state'; leaving the application stopped." >&2; exit 1; }; \
+	echo "==> verified: API role is neither superuser nor CREATEDB; maintenance superuser has no password and host auth is not trust"; \
 	if ! $(SCRIPTS)/backup.sh; then \
 	  echo "Backup verification failed; no migration was applied." >&2; \
 	  restore_previous_app || true; \
