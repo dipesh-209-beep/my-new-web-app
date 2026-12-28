@@ -116,9 +116,12 @@ archive="$(find "$backup_dir" -maxdepth 1 -type f -name '*.dump' -print -quit)"
 
 # Use an env file rather than CLI arguments for the disposable test password.
 cat > "$tmp_env" <<EOF
-POSTGRES_USER=$DB_USER
+# Match production's role/bootstrap order: the image initializes the
+# application database as the local maintenance superuser, installs PostGIS,
+# then the mounted hardening script creates the restricted application role.
+POSTGRES_USER=$DB_MAINTENANCE_USER
 POSTGRES_PASSWORD=$TARGET_DB_PASSWORD
-POSTGRES_DB=postgres
+POSTGRES_DB=ktm_bus_route_finder
 POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256
 EOF
 
@@ -153,9 +156,11 @@ target_postgis="$(psql_scalar "$TARGET_DB_CONTAINER" "$DB_MAINTENANCE_USER" post
 [[ "$target_server" == 17.* ]] || { echo "error: expected PostgreSQL 17 target, got '$target_server'" >&2; exit 1; }
 [[ "$target_postgis" == 3.7.0 ]] || { echo "error: expected PostGIS 3.7.0 target, got '$target_postgis'" >&2; exit 1; }
 
-# Create a blank destination from template0 so the archive recreates the
-# application's PostGIS extension on the target rather than inheriting
-# anything from the image's maintenance database.
+# The PostGIS image and production hardening script initialize the
+# conventional application database first. Remove that disposable bootstrap
+# database, then create a truly blank template0 target so the archive recreates
+# the application's PostGIS extension at the version carried by this image.
+db_exec "$TARGET_DB_CONTAINER" dropdb --if-exists --username "$DB_MAINTENANCE_USER" "$TARGET_DB_NAME"
 db_exec "$TARGET_DB_CONTAINER" createdb --username "$DB_MAINTENANCE_USER" \
     --owner "$DB_USER" --template template0 "$TARGET_DB_NAME"
 
