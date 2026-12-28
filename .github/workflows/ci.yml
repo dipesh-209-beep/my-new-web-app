@@ -258,10 +258,16 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install the committed dependency graph
         run: npm ci
+      - name: Inspect npm registry versions and refresh resolver cache
+        run: |
+          npm cache clean --force
+          for package in vitest cross-spawn minimatch parse5 postcss-selector-parser vite zod typescript-eslint; do
+            printf '%s latest: ' "$package"
+            npm view "$package" version
+          done
       - name: Regenerate lockfile from declared package ranges
-        # npm's audit-fix/update commands currently hit an Arborist edgesOut
-        # error on the manually stitched old graph. Resolve afresh from
-        # package.json without forcing majors or changing package ranges.
+        # Resolve afresh from package.json without forcing majors or changing
+        # package ranges; no stale lock or registry metadata is reused.
         continue-on-error: true
         run: |
           rm -f package-lock.json
@@ -272,6 +278,7 @@ jobs:
       - name: Report refreshed dependency audit
         continue-on-error: true
         run: |
+          npm audit --json > npm-audit.json || true
           npm audit --omit=dev --audit-level=moderate
           npm audit --audit-level=high
       - name: Publish refreshed lockfile for review
@@ -279,7 +286,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: npm-audit-fixed-lockfile
-          path: frontend/package-lock.json
+          path: |
+            frontend/package-lock.json
+            frontend/npm-audit.json
           if-no-files-found: error
           retention-days: 1
 
