@@ -57,17 +57,19 @@ if [[ ! -f "$FILE" || ! -r "$FILE" ]]; then
 fi
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ENV_FILE="${ENV_FILE:-$REPO_ROOT/.env}"
-POSTGRES_PASSWORD="$(grep -E '^POSTGRES_PASSWORD=' "$ENV_FILE" 2>/dev/null | cut -d= -f2- || true)"
-if [[ -z "$POSTGRES_PASSWORD" ]]; then
-    echo "error: POSTGRES_PASSWORD not found in $ENV_FILE -- run 'make backend-env'" >&2
-    exit 1
-fi
 
 if ! docker ps --format '{{.Names}}' | grep -Fqx -- "$DB_CONTAINER"; then
     echo "error: container '$DB_CONTAINER' is not running" >&2
     exit 1
 fi
+
+# The database container already has POSTGRES_PASSWORD in its environment.
+# Export it only inside the exec shell; never pass it through Docker CLI args.
+docker_db() {
+    docker exec -i "$DB_CONTAINER" sh -c \
+        'export PGPASSWORD="${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set in DB container}"; exec "$@"' \
+        sh "$@"
+}
 
 psql_q() {
     docker exec -i -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
@@ -101,7 +103,7 @@ verify_db_created=0
 cleanup() {
     if [[ "$verify_db_created" == "1" ]]; then
         echo "warning: removing leftover restore-verification database '$verify_db'" >&2
-        docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
+        docker_db \
             dropdb --if-exists --username "$DB_MAINTENANCE_USER" "$verify_db" >/dev/null 2>&1 || true
     fi
     rm -f "$out" "$out_toc" "$out_list" "$out_error" "$out_restore_sql"
@@ -156,7 +158,7 @@ fi
 # This generated name is valid and shorter than PostgreSQL's 63-byte limit.
 verify_db="${DB_NAME:0:25}_restore_verify_$(date -u +%H%M%S)_$$"
 echo "==> test-restoring archive into temporary database $verify_db"
-if ! docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
+if ! docker_db \
         createdb --username "$DB_MAINTENANCE_USER" "$verify_db"; then
     echo "error: could not create the temporary restore-verification database" >&2
     exit 1
@@ -170,7 +172,7 @@ if ! docker exec -i -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
     cat "$out_error" >&2
     exit 1
 fi
-if ! docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
+if ! docker_db \
         dropdb --if-exists --username "$DB_MAINTENANCE_USER" "$verify_db"; then
     echo "error: could not remove the temporary restore-verification database" >&2
     exit 1
