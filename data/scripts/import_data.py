@@ -165,10 +165,16 @@ def main() -> None:
     parser.add_argument(
         "--truncate", action="store_true",
         help="TRUNCATE ... RESTART IDENTITY CASCADE the 6 tables before importing "
-             "(dev convenience for re-running against a non-empty DB; off by default "
-             "since the existing .sql workflow assumes an empty DB too).",
+             "(dev convenience for re-running against a non-empty DB; off by default).",
+    )
+    parser.add_argument(
+        "--only-if-empty", action="store_true",
+        help="refuse to import unless all six target tables are empty; for first-time "
+             "production provisioning, never combined with --truncate.",
     )
     args = parser.parse_args()
+    if args.only_if_empty and args.truncate:
+        parser.error("--only-if-empty cannot be combined with --truncate")
 
     processed_dir = Path(args.processed_dir)
     missing = [name for _, _, name in TABLES if not (processed_dir / name).exists()]
@@ -181,6 +187,25 @@ def main() -> None:
     try:
         with conn:
             with conn.cursor() as cur:
+                if args.only_if_empty:
+                    # Serialize concurrent first-install attempts. ACCESS EXCLUSIVE
+                    # prevents another importer or application writer from adding
+                    # rows after the emptiness check but before COPY completes.
+                    target_tables = ", ".join(table for table, _, _ in TABLES)
+                    cur.execute(f"LOCK TABLE {target_tables} IN ACCESS EXCLUSIVE MODE")
+
+                    non_empty = []
+                    for table, _, _ in TABLES:
+                        cur.execute(f"SELECT EXISTS (SELECT 1 FROM {table} LIMIT 1)")
+                        if cur.fetchone()[0]:
+                            non_empty.append(table)
+                    if non_empty:
+                        sys.exit(
+                            "Refusing initial-data import because these target tables "
+                            "already contain rows: " + ", ".join(non_empty) + ". "
+                            "No rows were changed; inspect the database before proceeding."
+                        )
+
                 if args.truncate:
                     # Reverse dependency order so FKs don't block the truncate.
                     for table, _, _ in reversed(TABLES):
@@ -207,8 +232,15 @@ def main() -> None:
                     if count != 0:
                         failed = True
                     print(f"  {label}: {count}{flag}")
-        if failed:
-            sys.exit("\nImport completed but sanity checks found issues -- see above.")
+
+                # Raise inside the connection context: psycopg2 commits on a
+                # normal context exit, so detecting failure after the block
+                # would permanently commit an invalid imported dataset.
+                if failed:
+                    raise RuntimeError(
+                        "Import validation failed; the transaction was rolled back. "
+                        "Inspect the non-zero sanity checks above before retrying."
+                    )
         print("\nImport complete.")
     except Exception:
         conn.rollback()

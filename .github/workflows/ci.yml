@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, feature/congestion-gradient]
   push:
     branches: [main]
 
@@ -13,9 +13,10 @@ jobs:
       postgres:
         image: postgis/postgis:15-3.4
         env:
-          POSTGRES_USER: ktm_bus
+          POSTGRES_USER: ktm_bus_maintenance
           POSTGRES_PASSWORD: ktm_bus_dev
           POSTGRES_DB: ktm_bus_route_finder
+          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
         ports:
           - 5432:5432
         options: >-
@@ -55,17 +56,28 @@ jobs:
         working-directory: backend
     env:
       ADMIN_API_KEY: ci-test-admin-key
-      JWT_SECRET_KEY: ci-test-jwt-secret
+      JWT_SECRET_KEY: ci-only-jwt-signing-key-for-automated-tests-2026
       DATABASE_URL: postgresql://ktm_bus:ktm_bus_dev@localhost:5432/ktm_bus_route_finder
       # The backend service above. read by get_settings() at import, so
       # the cache tests line up against a real authenticated connection.
       REDIS_URL: redis://:ci-test-redis-pass@localhost:6379/0
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
+      - name: Validate CI JWT signing key strength
+        run: python -c 'import os; key=os.environ["JWT_SECRET_KEY"].encode("utf-8"); assert len(key) >= 32, "CI JWT_SECRET_KEY must be at least 32 bytes for HS256"'
       - run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Initialize the application role from the production PostGIS init script
+        working-directory: .
+        run: |
+          set -euo pipefail
+          db_container="$(docker ps --filter ancestor=postgis/postgis:15-3.4 --format '{{.Names}}' | head -n 1)"
+          test -n "$db_container"
+          docker exec -i "$db_container" psql --set=ON_ERROR_STOP=1 \
+            --username ktm_bus_maintenance --dbname ktm_bus_route_finder \
+            < deploy/postgres-init/99-harden-ktm-bus.sql
       - name: Dependency audit (Python)
         # Scan installed dependencies in the actual CI environment. Upgrade
         # pip first: the version bundled with setup-python is old enough to
@@ -84,6 +96,22 @@ jobs:
           python -m pip install --upgrade "pip>=26.2" "setuptools>=83.0.0"
           pip install pip-audit
           pip-audit
+      - name: Verify the application role is restricted and owns its database
+        run: |
+          set -euo pipefail
+          db_container="$(docker ps --filter ancestor=postgis/postgis:15-3.4 --format '{{.Names}}' | head -n 1)"
+          test -n "$db_container"
+          state="$(docker exec "$db_container" psql --set=ON_ERROR_STOP=1 \
+            --username ktm_bus_maintenance --dbname postgres --tuples-only --no-align \
+            -c "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname='ktm_bus' AND rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls) AND EXISTS (SELECT 1 FROM pg_authid WHERE rolname='ktm_bus_maintenance' AND rolcanlogin AND rolsuper AND rolpassword IS NULL) AND (SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname='ktm_bus_route_finder')='ktm_bus' THEN 'restricted' ELSE 'unexpected' END")"
+          [ "$state" = restricted ] || { echo "application/maintenance role state is invalid: $state" >&2; exit 1; }
+          if docker exec "$db_container" createdb --username ktm_bus ktm_bus_must_not_create_database; then
+            echo "application role unexpectedly has CREATEDB" >&2
+            exit 1
+          fi
+          docker exec "$db_container" createdb --username ktm_bus_maintenance ktm_bus_maintenance_can_create_db
+          docker exec "$db_container" dropdb --username ktm_bus_maintenance ktm_bus_maintenance_can_create_db
+          echo "bootstrap remains superuser/passwordless; app role is non-superuser and owns its database"
       - run: alembic upgrade head
       - name: Load sample dataset (data/processed/*_clean.csv)
         # Several tests assert against real stop/route IDs from the
@@ -94,6 +122,61 @@ jobs:
         # root since import_data.py resolves paths relative to it.
         working-directory: .
         run: python data/scripts/import_data.py
+      - name: Exercise production backup and restore scripts with split DB roles
+        working-directory: .
+        run: |
+          set -euo pipefail
+          db_container="$(docker ps --filter ancestor=postgis/postgis:15-3.4 --format '{{.Names}}' | head -n 1)"
+          test -n "$db_container"
+          scratch="role_restore_ci_${GITHUB_RUN_ID}"
+          backup_dir="$(mktemp -d)"
+          db_exec() {
+            docker exec -i "$db_container" sh -c \
+              'export PGPASSWORD="${POSTGRES_PASSWORD:?}"; exec "$@"' sh "$@"
+          }
+          cleanup() {
+            db_exec dropdb --if-exists --username ktm_bus_maintenance "$scratch" >/dev/null 2>&1 || true
+            rm -rf "$backup_dir"
+          }
+          trap cleanup EXIT
+
+          export DB_CONTAINER="$db_container"
+          export DB_NAME=ktm_bus_route_finder
+          export DB_USER=ktm_bus
+          export DB_MAINTENANCE_USER=ktm_bus_maintenance
+          export BACKUP_DIR="$backup_dir"
+
+          # Execute the actual production scripts, not a hand-copied approximation.
+          ./scripts/backup.sh
+          archive="$(find "$backup_dir" -maxdepth 1 -type f -name '*.dump' -print -quit)"
+          test -n "$archive"
+
+          # The target starts empty and is owned by the API role.
+          db_exec createdb --username ktm_bus_maintenance --owner=ktm_bus --template=template_postgis "$scratch"
+          DB_NAME="$scratch" FILE="$archive" ./scripts/restore.sh
+
+          # Verify the restored object ownership is back with the non-superuser API role.
+          db_exec psql --set=ON_ERROR_STOP=1 --username ktm_bus --dbname "$scratch" \
+            -c "ALTER TABLE stops ADD COLUMN restore_ownership_ci integer; ALTER TABLE stops DROP COLUMN restore_ownership_ci"
+
+          # Passwordless maintenance superuser must not authenticate through host TCP/SCRAM.
+          if db_exec psql --host=127.0.0.1 --set=ON_ERROR_STOP=1 \
+              --username ktm_bus_maintenance --dbname postgres -c "SELECT 1"; then
+            echo "maintenance role unexpectedly authenticated over TCP" >&2
+            exit 1
+          fi
+          echo "production backup and restore scripts, ownership transfer and local-only maintenance passed"
+
+          # Rehearse a real logical migration from the legacy PostgreSQL 15 /
+          # PostGIS 3.4 service into a disposable, digest-pinned PG17 / PostGIS
+          # 3.7 container. The script deletes its container and anonymous
+          # volume on exit; no source volume is reused or modified.
+          SOURCE_DB_CONTAINER="$db_container" \
+          SOURCE_DB_NAME="$DB_NAME" \
+          DB_USER="$DB_USER" \
+          DB_MAINTENANCE_USER="$DB_MAINTENANCE_USER" \
+          TARGET_IMAGE="postgis/postgis:17-3.7@sha256:188e1d7cc374050c24805fa1e92b97f542dab6ddd402bbfd7eee5e4e6a6afa08" \
+          bash ./scripts/test_postgis_upgrade_rehearsal.sh
       - run: pytest
       - name: Run the TEST_REDIS_URL guard tests
         # scripts/test_check_test_redis.py lives outside backend/, so the
@@ -110,16 +193,18 @@ jobs:
       run:
         working-directory: data
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           # scipy>=1.18 (scripts/requirements.txt) requires Python >=3.12
           # -- this used to be pinned to 3.11, which predates that pin.
           python-version: "3.12"
       - run: pip install -r scripts/requirements.txt pytest
-      - name: Run clean_data.py regression tests
+      - name: Validate the committed processed dataset before regeneration
+        run: python scripts/validate_clean.py --dir processed
+      - name: Run data-cleaning and importer transaction regression tests
         working-directory: data/scripts
-        run: pytest test_clean_data.py
+        run: pytest test_clean_data.py test_import_data.py
       - name: Run the cleaning pipeline against committed raw data
         run: python scripts/clean_data.py --raw-dir raw --out-dir processed --fail-on-verify-error
       - name: Validate the resulting processed/ output
@@ -131,8 +216,8 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           # jsdom 30 (test dependency) pulls in undici, which requires
           # Node >=22.14 or >=24 -- this used to be pinned to 20, which
@@ -142,18 +227,104 @@ jobs:
         # `npm ci` installs exactly the committed lockfile; `npm install`
         # could silently resolve newer, unvetted transitive versions.
         run: npm ci
-      - name: Dependency audit (npm, production deps)
-        # Only runtime dependencies gate the build. The dev toolchain
-        # (eslint-config-next, the tailwind/postcss chain) carries advisories
-        # that never ship, and clearing those needs a breaking Tailwind 4
-        # bump; runtime deps must be clean at high severity. (AUD-013)
-        run: npm audit --omit=dev --audit-level=high
+      - name: Dependency audit (npm, production dependencies)
+        # Fail on moderate or higher advisories in the shipped dependency tree.
+        run: npm audit --omit=dev --audit-level=moderate
+      - name: Dependency audit (npm, complete dependency tree)
+        # Fail on moderate or higher advisories throughout the installed tree,
+        # including development tooling used to build and test the application.
+        run: npm audit --audit-level=moderate
       - name: Lint
         run: npm run lint
       - name: Test
         run: npm test
       - name: Build
         run: npm run build
+      - name: Production API-base check and build
+        env:
+          NEXT_PUBLIC_API_BASE_URL: https://api.your-real-domain.com
+        run: npm run build:production
+
+
+  deployment-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Supply non-secret values for Compose model validation
+        run: |
+          cp backend/.env.example backend/.env
+          cat > .env <<'EOF'
+          POSTGRES_PASSWORD=ci-postgres-password-not-used-outside-this-job
+          REDIS_PASSWORD=ci-redis-password-not-used-outside-this-job
+          PUBLIC_HOST=api.example.test
+          PUBLIC_CORS_ORIGINS=https://app.example.test
+          EOF
+      - name: Validate production and ACME Compose models
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.acme.yml config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml config --format json | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]; ports=sorted(int(p["published"]) for p in s["proxy"].get("ports", [])); assert ports == [80,443], ports; assert all(not v.get("ports") for n,v in s.items() if n != "proxy"); assert all(len(s[n].get("volumes", []))==1 and s[n]["volumes"][0].get("target")=="/data" and s[n]["volumes"][0].get("source","").endswith("/backend/osrm-data") and s[n]["volumes"][0].get("read_only") for n in ("osrm","osrm-foot"))'
+          docker compose -f docker-compose.yml -f docker-compose.acme.yml config --format json | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]; ports=sorted(int(p["published"]) for p in s["proxy"].get("ports", [])); assert ports == [80], ports; assert all(not v.get("ports") for n,v in s.items() if n != "proxy")'
+      - name: Validate production hostname and CORS checks
+        run: python3 scripts/test_check_public_endpoints.py
+      - name: Test fresh PostGIS initialization and least-privilege role
+        run: |
+          set -euo pipefail
+          name=ktm-bus-postgis-init-ci
+          cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          docker run -d --name "$name" \
+            -e POSTGRES_USER=ktm_bus_maintenance \
+            -e POSTGRES_PASSWORD=ci-init-postgres-password \
+            -e POSTGRES_DB=ktm_bus_route_finder \
+            -e POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 \
+            -v "$GITHUB_WORKSPACE/deploy/postgres-init/99-harden-ktm-bus.sql:/docker-entrypoint-initdb.d/99-harden-ktm-bus.sql:ro" \
+            postgis/postgis:15-3.4 >/dev/null
+          state=""
+          for attempt in {1..90}; do
+            state="$(docker exec "$name" psql --username ktm_bus_maintenance --dbname postgres --tuples-only --no-align -c "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname='ktm_bus' AND rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls) AND EXISTS (SELECT 1 FROM pg_authid WHERE rolname='ktm_bus_maintenance' AND rolcanlogin AND rolsuper AND rolpassword IS NULL) AND NOT EXISTS (SELECT 1 FROM pg_hba_file_rules WHERE type LIKE 'host%' AND auth_method='trust') THEN 'restricted' ELSE 'unexpected' END" 2>/dev/null || true)"
+            [ "$state" = restricted ] && break
+            sleep 1
+          done
+          [ "$state" = restricted ] || { echo "fresh-volume init did not isolate maintenance and restrict ktm_bus (state=$state)" >&2; docker logs "$name" >&2; exit 1; }
+          extension_count="$(docker exec "$name" psql --username ktm_bus --dbname ktm_bus_route_finder --tuples-only --no-align -c "SELECT count(*) FROM pg_extension WHERE extname='postgis'")"
+          [ "$extension_count" = 1 ] || { echo "PostGIS extension was not initialized before role demotion" >&2; exit 1; }
+          if docker exec "$name" createdb --username ktm_bus ktm_bus_app_create_db_must_fail; then
+            echo "API role unexpectedly has CREATEDB" >&2
+            exit 1
+          fi
+          docker exec "$name" createdb --username ktm_bus_maintenance ktm_bus_init_privilege_test
+          docker exec "$name" dropdb --username ktm_bus_maintenance ktm_bus_init_privilege_test
+          if docker exec -e PGPASSWORD=wrong "$name" psql --host=127.0.0.1 --username ktm_bus_maintenance --dbname postgres -c "SELECT 1"; then
+            echo "maintenance role unexpectedly authenticated over TCP" >&2
+            exit 1
+          fi
+          echo "fresh PostGIS init retained the extension and isolated maintenance privileges successfully"
+      - name: Test shell syntax, Makefile expansions and production Nginx configuration
+        run: |
+          bash -n backend/scripts/prepare_osrm_data.sh scripts/backup.sh scripts/backup-offsite.sh scripts/restore.sh scripts/test_postgis_upgrade_rehearsal.sh
+          python3 scripts/test_restore_safety.py
+          python3 scripts/test_backup_offsite.py
+          python3 scripts/test_makefile_test_safety.py
+          docker run --rm --entrypoint sh nginx:1.31.11-alpine -c 'command -v wget'
+          make -n prod-check > /tmp/prod-check.commands
+          bash -n /tmp/prod-check.commands
+          make -n prod-migrate > /tmp/prod-migrate.commands
+          bash -n /tmp/prod-migrate.commands
+          make -n certs DOMAIN=api.your-real-domain.com EMAIL=admin@your-real-domain.com > /tmp/certs.commands
+          bash -n /tmp/certs.commands
+          grep -q 'deploy/certbot-lib:/var/lib/letsencrypt' Makefile
+          grep -q 'deploy/certbot-log:/var/log/letsencrypt' Makefile
+          test -f backend/osrm-data/.gitkeep
+          grep -q -- '-v "$BACKEND_DIR/$PBF:/tmp/$PBF:ro"' backend/scripts/prepare_osrm_data.sh
+          ! grep -q -- '-v "$BACKEND_DIR:/source:ro"' backend/scripts/prepare_osrm_data.sh
+          grep -q 'com.docker.compose.project.config_files' backend/scripts/prepare_osrm_data.sh
+          grep -q 'OSRM_RESTART_REQUIRED' backend/scripts/prepare_osrm_data.sh
+          ! grep -q -- '- ./backend:/data:ro' docker-compose.yml
+          test -f deploy/postgres-init/99-harden-ktm-bus.sql
+          grep -q 'NOSUPERUSER' deploy/postgres-init/99-harden-ktm-bus.sql
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml config --format json | python3 -c 'import json,sys; db=json.load(sys.stdin)["services"]["db"]; assert any(v.get("target")=="/docker-entrypoint-initdb.d/99-harden-ktm-bus.sql" and v.get("read_only") for v in db.get("volumes", [])), db.get("volumes")'
+          make nginx-check
 
   # ---------------------------------------------------------------------
   # Secret scanning
@@ -174,27 +345,17 @@ jobs:
   secret-scan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # fetch-depth 0 so the history scan has something to scan. Costs a
           # little time on a large repo; this one is small.
           fetch-depth: 0
       - name: Scan the working tree and full history for secrets
-        uses: gitleaks/gitleaks-action@v2
+        # v3 has no action inputs; it fails the job on findings and uploads a
+        # SARIF artifact by default. Keep only the documented environment.
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0 (Node 24)
         env:
-          # Requires a GitHub token with security-events write on
-          # repositories where that is available. Without it gitleaks falls
-          # back to plain failure-on-findings, which is the behaviour we
-          # want by default: a finding fails the build either way.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          # Fail the job rather than only annotating, so a leaked key cannot
-          # be merged quietly.
-          fail-on-secrets-found: true
-          # Self-hosted or forked PRs get less token scope; scanning locally
-          # and reporting to the log is the correct behaviour there anyway.
-          report-format: sarif
-          report-path: gitleaks.sarif
       - name: Confirm the env files are not tracked
         run: |
           # Belt and braces: gitleaks looks for secret *patterns*, and a
@@ -223,9 +384,15 @@ jobs:
           # is silent -- nothing fails until someone runs `git add .` on a
           # machine that happens to hold a real certificate.
           set -e
-          for f in deploy/certs/privkey.pem deploy/certs/fullchain.pem \
-                   deploy/certs/live/example.com/privkey.pem \
-                   deploy/certbot/.well-known-acme-challenge/x \
+          for f in deploy/certbot/live/current/privkey.pem \
+                   deploy/certbot/live/example.com/privkey.pem \
+                   deploy/certbot/renewal/example.com.conf \
+                   deploy/certbot-webroot/.well-known/acme-challenge/x \
+                   deploy/certbot-lib/locks/renew.lock \
+                   deploy/certbot-log/letsencrypt.log \
+                   backend/nepal-latest.osm.pbf \
+                   backend/nepal-latest.osm.pbf.md5 \
+                   backend/osrm-data/nepal-latest.osrm \
                    backups/dump.dump .env backend/.env; do
             if ! git check-ignore -q "$f"; then
               echo "::error file=$f::is NOT gitignored but holds secrets; add a .gitignore rule"
@@ -235,7 +402,7 @@ jobs:
           # The placeholders must remain addable, or the directories would
           # not survive a fresh clone and `make certs` would write into a
           # path the bind mount does not have.
-          for f in deploy/certs/.gitkeep deploy/certbot/.gitkeep; do
+          for f in deploy/certbot/.gitkeep deploy/certbot-webroot/.gitkeep; do
             if git check-ignore -q "$f"; then
               echo "::error file=$f::placeholder is gitignored; the directory will not survive a clone"
               exit 1

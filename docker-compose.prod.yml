@@ -13,16 +13,15 @@
 
 services:
   proxy:
-    # Replaces the plain-HTTP config with the TLS one. `/etc/nginx/certs`
-    # is a host directory you populate (certbot's output, or your CA's);
-    # nginx will refuse to start if the files aren't there, which is
-    # intended -- a half-configured TLS edge should fail loudly rather
-    # than serve plain HTTP to a production hostname.
+    # Production ingress: serve HTTPS after make certs has issued a certificate.
+    # Certbot's full state is mounted at /etc/letsencrypt; Nginx reads the
+    # stable live/current symlink created by the certificate bootstrap target.
+    # The separate ACME overlay is used before the first certificate exists.
     volumes:
       - ./deploy/nginx.https.conf:/etc/nginx/nginx.conf:ro
       - ./deploy/proxy_params.conf:/etc/nginx/proxy_params.conf:ro
-      - ./deploy/certs:/etc/nginx/certs:ro
-      - ./deploy/certbot:/var/www/certbot:ro
+      - ./deploy/certbot:/etc/letsencrypt:ro
+      - ./deploy/certbot-webroot:/var/www/certbot:ro
     ports:
       # 80 stays open on purpose, and only for the ACME http-01
       # challenge plus the redirect to HTTPS. Not optional: without it,
@@ -44,13 +43,11 @@ services:
     # (app/core/request_context.py::get_client_ip). --proxy-headers stays
     # so that X-Forwarded-Proto is still consulted for scheme detection.
     #
-    # `--forwarded-allow-ips` is a list of exact peer addresses, matched
-    # as literal strings by the pinned uvicorn (0.30.1); it does NOT expand
-    # CIDR, so a "172.16.0.0/12" value here would never match the proxy and
-    # would simply disable uvicorn's own rewrite. That is now harmless --
-    # no security decision depends on it -- but do not read it as a trust
-    # boundary. The real boundary is that the backend publishes no port, so
-    # `proxy` is the only path in; see the TRUST_PROXY_HEADERS note below.
+    # Uvicorn accepts IP networks in --forwarded-allow-ips, including CIDR.
+    # This range covers Docker's default 172.16.0.0/12 address pool. If the
+    # Docker daemon or this Compose project uses another address pool, update
+    # it to include the proxy's actual peer address. The backend publishes no
+    # host port; keep the API reachable only through the reverse proxy.
     command:
       - uvicorn
       - app.main:app
@@ -109,3 +106,9 @@ services:
     # nothing.
     expose:
       - "5432"
+    # On a fresh PGDATA, run after the PostGIS image's own init scripts
+    # to create the passwordless, local-socket-only maintenance superuser
+    # and remove all cluster-level privileges from the app login. Existing
+    # volumes are hardened during the prod-migrate maintenance window.
+    volumes:
+      - ./deploy/postgres-init/99-harden-ktm-bus.sql:/docker-entrypoint-initdb.d/99-harden-ktm-bus.sql:ro

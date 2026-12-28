@@ -49,11 +49,15 @@ backup_*.sql
 .rotated_admin_password.txt
 source_code_export.md
 
-# TLS material and ACME webroot. See deploy/certs/.gitkeep.
-deploy/certs/*
+# Certbot account, archive, renewal configuration and private keys.
 deploy/certbot/*
-!deploy/certs/.gitkeep
 !deploy/certbot/.gitkeep
+# Certbot working state (locks and renewal work files) must persist but is not source.
+deploy/certbot-lib/
+deploy/certbot-log/
+# ACME HTTP-01 challenge files are transient and must never be committed.
+deploy/certbot-webroot/*
+!deploy/certbot-webroot/.gitkeep
 
 # Database backups (scripts/backup.sh). Dumps can contain the whole
 # dataset and the admin_audit_log, so they are not version controlled.

@@ -20,10 +20,11 @@
  * case. Running plain `npm run build` (CI, local compile checks) is
  * unaffected -- this script only fails when it is actually invoked.
  *
- * Escapes, for deliberately non-production builds:
+ * Escape for deliberately non-production compile checks only:
  *   ALLOW_DEFAULT_API_BASE=1  accept the :8000 fallback
- *   ALLOW_LOCAL_API_BASE=1    accept a localhost/127.0.0.1 override
  */
+
+import { isIP } from "node:net";
 
 const raw = process.env.NEXT_PUBLIC_API_BASE_URL;
 
@@ -46,16 +47,37 @@ if (raw) {
     fail(`NEXT_PUBLIC_API_BASE_URL is not a valid absolute URL: ${JSON.stringify(raw)}`);
   }
 
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    fail(`NEXT_PUBLIC_API_BASE_URL must use http or https, got ${url.protocol}`);
+  if (url.protocol !== "https:") {
+    fail(`NEXT_PUBLIC_API_BASE_URL must use https in a production bundle, got ${url.protocol}`);
   }
 
   const host = url.hostname;
-  if ((host === "localhost" || host === "127.0.0.1" || host === "::1") && process.env.ALLOW_LOCAL_API_BASE !== "1") {
+  const hostname = host.replace(/^\[|\]$/g, "").toLowerCase();
+  if (url.username || url.password) {
+    fail("NEXT_PUBLIC_API_BASE_URL must not embed credentials.");
+  }
+  if (url.search || url.hash) {
+    fail("NEXT_PUBLIC_API_BASE_URL must not contain a query string or fragment.");
+  }
+  if (
+    !hostname ||
+    isIP(hostname) !== 0 ||
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname.endsWith(".local") ||
+    hostname.endsWith(".test") ||
+    hostname.endsWith(".invalid") ||
+    hostname === "example.com" ||
+    hostname === "example.org" ||
+    hostname === "example.net" ||
+    hostname.endsWith(".example") ||
+    hostname.endsWith(".example.com") ||
+    hostname.endsWith(".example.org") ||
+    hostname.endsWith(".example.net")
+  ) {
     fail(
-      `NEXT_PUBLIC_API_BASE_URL points at ${host} (${raw}). A bundle built with a ` +
-        "loopback API base only works when the browser and the API run on the same " +
-        "machine. Set ALLOW_LOCAL_API_BASE=1 if that is intentional.",
+      `NEXT_PUBLIC_API_BASE_URL points at a non-public or non-DNS host (${raw}). A production browser bundle ` +
+        "must use a publicly reachable DNS hostname with HTTPS.",
     );
   }
 
@@ -72,7 +94,7 @@ if (raw) {
       "this bundle would fall back to <page host>:8000, which breaks whenever the " +
       "API is not reachable directly on port 8000 (e.g. behind a proxy serving " +
       "only 80/443).\n" +
-      "  Set it, e.g.:  NEXT_PUBLIC_API_BASE_URL=https://api.example.com npm run build:production\n" +
+      "  Set it to your real public API hostname, e.g. NEXT_PUBLIC_API_BASE_URL=https://api.your-real-domain.com npm run build:production\n" +
       "  Or, to build a throwaway bundle on purpose:  ALLOW_DEFAULT_API_BASE=1 npm run build",
   );
 }

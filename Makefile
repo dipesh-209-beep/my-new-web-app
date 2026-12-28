@@ -24,6 +24,7 @@ SHELL := /bin/bash
 COMPOSE := docker compose
 # Production: explicit -f list, so docker-compose.override.yml is ignored.
 PROD_COMPOSE := docker compose -f docker-compose.yml -f docker-compose.prod.yml
+ACME_COMPOSE := docker compose -f docker-compose.yml -f docker-compose.acme.yml
 # Test-only Redis (dedicated server, loopback port 6380). Explicit -f list,
 # so neither the dev override nor the base stack is pulled in.
 COMPOSE_TEST := docker compose -f docker-compose.test.yml
@@ -40,11 +41,11 @@ export
 endif
 
 .PHONY: setup data validate env backend-env db-up backend-env-check migrate import \
-        seed-admin osrm osrm-up osrm-route-distances backend-build up down logs psql \
+        seed-admin seed-admin-prod osrm osrm-up osrm-route-distances backend-build up down logs psql \
         test test-backend test-frontend lint frontend-install \
         test-redis-up test-redis-down test-redis-guard \
-        nginx-check prod-check up-prod down-prod backup restore-backup \
-        certs renew-certs
+        nginx-check prod-check prod-migrate prod-bootstrap up-prod down-prod backup restore-backup \
+        certs renew-certs backup-offsite
 
 ## ---------------------------------------------------------------------------
 ## First-time setup
@@ -69,10 +70,9 @@ setup: env data validate db-up migrate import osrm osrm-up
 env backend-env:
 	python3 $(SCRIPTS)/gen_backend_env.py
 
-## Fail if either .env is missing a usable secret. Separate from `env` so it
-## can be a CI step and a pre-deploy check.
+## Read-only check for already-provisioned .env files. Run `make env`
+## explicitly to create/synchronize them; a preflight must never mutate secrets.
 backend-env-check:
-	@python3 $(SCRIPTS)/gen_backend_env.py >/dev/null
 	@python3 $(SCRIPTS)/check_env.py
 
 ## Clean + validate the raw CSVs into data/processed/.
@@ -253,116 +253,211 @@ frontend-install:
 ## Production
 ## ---------------------------------------------------------------------------
 
-## Check both nginx configs parse. Catches a broken proxy config before it
-## takes the ingress down -- and needs no certificates, because the HTTPS
-## config is validated against a throwaway self-signed pair in a temp dir,
-## never in deploy/certs/.
+## Validate all shipped nginx configurations with temporary test certificates.
+## The temporary certificate tree mirrors Certbot's real live/current layout.
 nginx-check:
-	@set -e; \
+	@set -euo pipefail; \
 	tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	mkdir -p "$$tmp/letsencrypt/live/current" "$$tmp/webroot"; \
 	openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=localhost" \
-	    -keyout "$$tmp/privkey.pem" -out "$$tmp/fullchain.pem" >/dev/null 2>&1; \
-	for conf in deploy/nginx.conf deploy/nginx.https.conf; do \
+	    -keyout "$$tmp/letsencrypt/live/current/privkey.pem" \
+	    -out "$$tmp/letsencrypt/live/current/fullchain.pem" >/dev/null 2>&1; \
+	for conf in deploy/nginx.conf deploy/nginx.acme.conf deploy/nginx.https.conf; do \
 	  printf '%-28s ' "$$conf"; \
 	  docker run --rm --add-host backend:127.0.0.1 \
 	    -v "$$PWD/$$conf:/etc/nginx/nginx.conf:ro" \
 	    -v "$$PWD/deploy/proxy_params.conf:/etc/nginx/proxy_params.conf:ro" \
-	    -v "$$tmp:/etc/nginx/certs:ro" \
-	    nginx:1.27-alpine nginx -t 2>&1 | grep -q "test is successful" \
+	    -v "$$tmp/letsencrypt:/etc/letsencrypt:ro" \
+	    -v "$$tmp/webroot:/var/www/certbot:ro" \
+	    nginx:1.31.11-alpine nginx -t 2>&1 | grep -q "test is successful" \
 	    && echo ok || { echo FAILED; exit 1; }; \
 	done
 
-## Pre-deploy preflight. Read-only: starts nothing, writes nothing, changes
-## nothing. Prints the resolved production compose config, verifies the nginx
-## configs, checks the env files have real secrets, and fails if the hardened
-## base would publish anything but the ingress.
+## Production preflight. Read-only: it does not start or modify production services.
+## It checks resolved Compose ports, host/origin inputs, TLS identity, OSRM assets,
+## nginx syntax, and the app's own production validator.
 prod-check: backend-env-check
-	@echo "==> compose config (production overlays)"
-	@$(PROD_COMPOSE) config --quiet && echo "    compose config ok"
-	@published=$$($(PROD_COMPOSE) config 2>/dev/null \
-	    | grep -E '^\s+published:' | tr -dc '0-9\n' | sort -un | tr '\n' ' '); \
-	 echo "    published host ports: $${published:-none}"; \
-	 if [ "$$published" != "80 443 " ] && [ "$$published" != "443 80 " ] && [ -n "$$published" ]; then \
-	   echo "    ERROR: expected only 80 and 443 published, got: $$published" >&2; \
-	   echo "    A service in docker-compose.yml has a ports: block that belongs" >&2; \
-	   echo "    in docker-compose.override.yml." >&2; \
-	   exit 1; \
-	 fi
-	@echo "==> backend production settings (real validator, resolved prod env)"
-	@./backend/venv/bin/python scripts/check_prod_env.py || exit 1
-	@echo "==> nginx"
-	@$(MAKE) --no-print-directory nginx-check
-	@echo "==> host identity"
+	@echo "==> production Compose model"
+	@$(PROD_COMPOSE) config --quiet
+	@$(PROD_COMPOSE) config --format json | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]; p=sorted(int(x["published"]) for x in s["proxy"].get("ports", [])); bad={n:v.get("ports") for n,v in s.items() if n != "proxy" and v.get("ports")}; assert p == [80,443], f"expected only public ports 80 and 443 on proxy, got {p}"; assert not bad, f"non-proxy services publish ports: {bad}"; print("    only proxy publishes ports 80/443")'
+	@$(ACME_COMPOSE) config --quiet && echo "    ACME bootstrap Compose model ok"
+	@echo "==> public hostname and CORS origins"
+	@set -euo pipefail; set -a; . ./.env; set +a; \
+	python3 scripts/check_public_endpoints.py --require-public-dns "$$PUBLIC_HOST" "$$PUBLIC_CORS_ORIGINS"
+	@echo "==> certificate files and hostname"
+	@test -s deploy/certbot/live/current/fullchain.pem || { echo "missing Certbot live/current/fullchain.pem; run make certs DOMAIN=... EMAIL=..." >&2; exit 1; }
+	@test -s deploy/certbot/live/current/privkey.pem || { echo "missing Certbot live/current/privkey.pem; run make certs DOMAIN=... EMAIL=..." >&2; exit 1; }
 	@set -a; . ./.env; set +a; \
-	 case "$$PUBLIC_HOST" in \
-	   ""|change_me*|*example.com|*example.org|*example.net|localhost|127.0.0.1) \
-	     echo "    ERROR: PUBLIC_HOST=$${PUBLIC_HOST:-<unset>} is not a real hostname." >&2; \
-	     echo "    It reaches the backend as TRUSTED_HOSTS, so every request" >&2; \
-	     echo "    with a real Host header would be rejected by TrustedHostMiddleware." >&2; \
-	     echo "    Set PUBLIC_HOST and PUBLIC_CORS_ORIGINS in .env." >&2; \
-	     exit 1 ;; \
-	 esac; \
-	 case "$$PUBLIC_CORS_ORIGINS" in \
-	   ""|change_me*|*example.com|*example.org|*example.net) \
-	     echo "    ERROR: PUBLIC_CORS_ORIGINS=$${PUBLIC_CORS_ORIGINS:-<unset>} is still the template value." >&2; \
-	     echo "    Set it to the exact https:// origin the frontend is served from." >&2; \
-	     exit 1 ;; \
-	 esac; \
-	 echo "    PUBLIC_HOST=$$PUBLIC_HOST  PUBLIC_CORS_ORIGINS=$$PUBLIC_CORS_ORIGINS"
-	@echo "==> certificates"
-	@if [ -f deploy/certs/fullchain.pem ] && [ -f deploy/certs/privkey.pem ]; then \
-	   openssl x509 -in deploy/certs/fullchain.pem -noout -subject -enddate; \
-	 elif [ "$(ALLOW_MISSING_CERTS)" = "1" ]; then \
-	   echo "    WARNING: deploy/certs/ is empty, so 'make up-prod' will not"; \
-	   echo "    serve HTTPS. Continuing because ALLOW_MISSING_CERTS=1."; \
-	 else \
-	   echo "    ERROR: deploy/certs/fullchain.pem and privkey.pem are missing." >&2; \
-	   echo "    'make up-prod' would start and then fail to serve." >&2; \
-	   echo "    Fix:  make certs DOMAIN=<your-hostname>" >&2; \
-	   echo "    Or, to check the rest of the config before DNS/certs exist:" >&2; \
-	   echo "        make prod-check ALLOW_MISSING_CERTS=1" >&2; \
-	   exit 1; \
-	 fi
+	openssl x509 -in deploy/certbot/live/current/fullchain.pem -noout -checkhost "$$PUBLIC_HOST" && \
+	openssl x509 -in deploy/certbot/live/current/fullchain.pem -noout -checkend 2592000
+	@echo "==> nginx TLS config with the installed certificate and private key"
+	@docker run --rm --add-host backend:127.0.0.1 \
+	  -v "$$PWD/deploy/nginx.https.conf:/etc/nginx/nginx.conf:ro" \
+	  -v "$$PWD/deploy/proxy_params.conf:/etc/nginx/proxy_params.conf:ro" \
+	  -v "$$PWD/deploy/certbot:/etc/letsencrypt:ro" \
+	  -v "$$PWD/deploy/certbot-webroot:/var/www/certbot:ro" \
+	  nginx:1.31.11-alpine nginx -t
+	@echo "==> OSRM MLD data and source snapshot fingerprints"
+	@test -s backend/nepal-latest.osm.pbf && test -s backend/nepal-latest.osm.pbf.md5 || { echo "missing verified Nepal PBF or checksum; run make osrm" >&2; exit 1; }
+	@cd backend && md5sum --check nepal-latest.osm.pbf.md5
+	@set -euo pipefail; digest=$$(md5sum backend/nepal-latest.osm.pbf | awk '{print $$1}'); \
+	for base in nepal-latest.osrm nepal-latest-foot.osrm; do \
+	  marker="backend/osrm-data/$$base.source-md5"; \
+	  test -s "$$marker" || { echo "missing OSRM source fingerprint: $$marker; run make osrm" >&2; exit 1; }; \
+	  recorded=$$(cat "$$marker"); \
+	  [ "$$recorded" = "$$digest" ] || { echo "OSRM data $$base does not match the current PBF; run make osrm" >&2; exit 1; }; \
+	done
+	@for base in backend/osrm-data/nepal-latest.osrm backend/osrm-data/nepal-latest-foot.osrm; do \
+	  for suffix in "" ".properties" ".partition" ".cells" ".mldgr"; do \
+	    test -s "$$base$$suffix" || { echo "missing OSRM artefact: $$base$$suffix; run make osrm" >&2; exit 1; }; \
+	  done; \
+	done
+	@echo "    driving and foot MLD artefacts match the verified source PBF"
+	@echo "==> nginx syntax"
+	@$(MAKE) --no-print-directory nginx-check
+	@echo "==> build backend and run the app production validator in its image"
+	@$(PROD_COMPOSE) build backend
+	@$(PROD_COMPOSE) run --rm --no-deps backend python -c 'from app.core.config import get_settings, validate_production_settings; validate_production_settings(get_settings()); print("production settings accepted")'
 	@echo
-	@echo "prod-check passed. Bring it up with 'make up-prod'."
+	@echo "prod-check passed. This is a configuration preflight, not a public reachability test."
 
-## Start the production stack: hardened base + prod overlay, dev overlay NOT
-## loaded. Requires certificates in deploy/certs/ (see `make certs`).
-up-prod: backend-env-check nginx-check
+## Apply production migrations during a deliberate maintenance window. A local
+## backup is verified by a real scratch restore immediately before schema changes.
+prod-migrate: prod-check
+	$(PROD_COMPOSE) up -d --wait db redis
+	@set -euo pipefail; \
+	was_proxy=0; was_backend=0; \
+	if [ -n "$($(PROD_COMPOSE) ps --status running -q proxy)" ]; then was_proxy=1; fi; \
+	if [ -n "$($(PROD_COMPOSE) ps --status running -q backend)" ]; then was_backend=1; fi; \
+	restore_previous_app() { \
+	  if [ "$was_proxy" = 1 ] && [ "$was_backend" = 1 ]; then \
+	    echo "Restarting the previously running API/proxy stack and waiting for health." >&2; \
+	    $(PROD_COMPOSE) up -d --wait proxy backend || { echo "CRITICAL: previous API/proxy stack did not recover." >&2; return 1; }; \
+	  else \
+	    echo "No complete API/proxy stack was running before the maintenance window; leaving services stopped." >&2; \
+	  fi; \
+	}; \
+	echo "==> stopping public ingress and API workers for the migration maintenance window"; \
+	if ! $(PROD_COMPOSE) stop proxy backend; then \
+	  echo "Stopping the application stack failed; no migration was attempted." >&2; \
+	  restore_previous_app || true; \
+	  exit 1; \
+	fi; \
+	role_state="$$($(PROD_COMPOSE) exec -T db psql --set=ON_ERROR_STOP=1 --username ktm_bus --dbname postgres --tuples-only --no-align -c "SELECT CASE WHEN r.rolsuper THEN 'superuser' WHEN r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolcreatedb AND NOT r.rolcreaterole AND NOT r.rolreplication AND NOT r.rolbypassrls AND EXISTS (SELECT 1 FROM pg_roles m WHERE m.rolname = 'ktm_bus_maintenance' AND m.rolcanlogin AND m.rolsuper) THEN 'restricted' ELSE 'unexpected' END FROM pg_roles r WHERE r.rolname = 'ktm_bus'")" || { \
+	  echo "Could not inspect the ktm_bus database role; refusing schema changes." >&2; \
+	  restore_previous_app || true; \
+	  exit 1; \
+	}; \
+	case "$$role_state" in \
+	  superuser) \
+	    echo "==> provisioning local-only ktm_bus_maintenance and restricting the API role"; \
+	    maintenance_exists="$$($(PROD_COMPOSE) exec -T db psql --set=ON_ERROR_STOP=1 --username ktm_bus --dbname postgres --tuples-only --no-align -c "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ktm_bus_maintenance') THEN 'yes' ELSE 'no' END")" || { \
+	      echo "Could not inspect the maintenance role; refusing schema changes." >&2; \
+	      restore_previous_app || true; \
+	      exit 1; \
+	    }; \
+	    if [ "$$maintenance_exists" = "yes" ]; then \
+	      $(PROD_COMPOSE) exec -T db psql --set=ON_ERROR_STOP=1 --username ktm_bus --dbname postgres -c "ALTER ROLE ktm_bus_maintenance WITH LOGIN SUPERUSER PASSWORD NULL" || { echo "Could not secure the maintenance role." >&2; restore_previous_app || true; exit 1; }; \
+	    else \
+	      $(PROD_COMPOSE) exec -T db psql --set=ON_ERROR_STOP=1 --username ktm_bus --dbname postgres -c "CREATE ROLE ktm_bus_maintenance WITH LOGIN SUPERUSER PASSWORD NULL" || { echo "Could not create the maintenance role." >&2; restore_previous_app || true; exit 1; }; \
+	    fi; \
+	    $(PROD_COMPOSE) exec -T db psql --set=ON_ERROR_STOP=1 --username ktm_bus --dbname postgres -c "ALTER ROLE ktm_bus WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS" || { echo "Could not restrict the ktm_bus application role." >&2; restore_previous_app || true; exit 1; } ;; \
+	  restricted) echo "==> application role is already restricted; maintenance role exists" ;; \
+	  *) \
+	    echo "Unexpected ktm_bus privilege state '$$role_state'; refusing schema changes." >&2; \
+	    restore_previous_app || true; \
+	    exit 1 ;; \
+	esac; \
+	role_state="$$($(PROD_COMPOSE) exec -T db psql --set=ON_ERROR_STOP=1 --username ktm_bus_maintenance --dbname postgres --tuples-only --no-align -c "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ktm_bus' AND rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls) AND EXISTS (SELECT 1 FROM pg_authid WHERE rolname = 'ktm_bus_maintenance' AND rolcanlogin AND rolsuper AND rolpassword IS NULL) AND NOT EXISTS (SELECT 1 FROM pg_hba_file_rules WHERE type LIKE 'host%' AND auth_method = 'trust') THEN 'restricted' ELSE 'unexpected' END")" || { \
+	  echo "Could not verify local-only maintenance and restricted app-role privileges; leaving the application stopped." >&2; \
+	  exit 1; \
+	}; \
+	[ "$$role_state" = "restricted" ] || { echo "Database privilege verification failed: '$$role_state'; leaving the application stopped." >&2; exit 1; }; \
+	echo "==> verified: API role has no cluster privileges; passwordless maintenance superuser is local-only under SCRAM host auth"; \
+	if ! $(SCRIPTS)/backup.sh; then \
+	  echo "Backup verification failed; no migration was applied." >&2; \
+	  restore_previous_app || true; \
+	  exit 1; \
+	fi; \
+	$(PROD_COMPOSE) run --rm --no-deps backend alembic upgrade head
+
+## First install only: import the committed processed dataset into an empty DB.
+## This never truncates; the importer refuses if any target table has rows.
+prod-bootstrap: prod-migrate
+	$(PROD_COMPOSE) run --rm --no-deps \
+	  -v "$(PWD)/data/scripts:/bootstrap/scripts:ro" \
+	  -v "$(PWD)/data/processed:/bootstrap/processed:ro" \
+	  backend python /bootstrap/scripts/import_data.py \
+	    --processed-dir /bootstrap/processed --only-if-empty
+	$(PROD_COMPOSE) up -d --build
+
+## Create the first production admin account without loading the development overlay.
+## Run once after prod-bootstrap; the script prompts for username and password.
+seed-admin-prod:
+	$(PROD_COMPOSE) up -d --wait db redis
+	$(PROD_COMPOSE) run --rm --no-deps backend python3 -m scripts.seed_admin
+
+## Production release. The development override is excluded by the explicit
+## Compose file list. First-time data import remains a separate operation.
+up-prod: prod-migrate
 	$(PROD_COMPOSE) up -d --build
 
 down-prod:
 	$(PROD_COMPOSE) down
 
-## ---------------------------------------------------------------------------
-## TLS
-## ---------------------------------------------------------------------------
-
-## Obtain a Let's Encrypt certificate for DOMAIN via certbot's webroot
-## plugin, using the port-80 challenge path nginx.https.conf serves.
-##   make certs DOMAIN=ktm-bus.example.com
-certs:
-	@test -n "$(DOMAIN)" || { echo "usage: make certs DOMAIN=<hostname>" >&2; exit 2; }
-	@test -f deploy/certs/fullchain.pem || { \
-	  echo "no certificate yet -- starting the stack so the challenge path exists"; \
-	  $(PROD_COMPOSE) up -d proxy backend; \
-	  sleep 5; }
+## Obtain a Let's Encrypt certificate with an HTTP-only bootstrap proxy.
+## Public DNS must point to this host and inbound TCP/80 must reach it.
+##   make certs DOMAIN=api.your-real-domain.com EMAIL=admin@your-real-domain.com
+certs: backend-env-check
+	@set -euo pipefail; \
+	domain='$(DOMAIN)'; email='$(EMAIL)'; \
+	[ -n "$$domain" ] || { echo "usage: make certs DOMAIN=<PUBLIC_HOST> EMAIL=<address>" >&2; exit 2; }; \
+	[ -n "$$email" ] || { echo "EMAIL is required for certificate expiry notices" >&2; exit 2; }; \
+	set -a; . ./.env; set +a; \
+	[ "$$domain" = "$$PUBLIC_HOST" ] || { echo "DOMAIN ($$domain) must equal PUBLIC_HOST ($$PUBLIC_HOST) in .env" >&2; exit 1; }; \
+	python3 scripts/check_public_endpoints.py --require-public-dns "$$PUBLIC_HOST" "$$PUBLIC_CORS_ORIGINS"; \
+	mkdir -p deploy/certbot/live deploy/certbot/archive deploy/certbot/renewal; \
+	if [ -e deploy/certbot/live/current ] || [ -L deploy/certbot/live/current ]; then \
+	  echo "A current certificate path already exists; use make renew-certs instead of switching to ACME bootstrap mode." >&2; exit 1; \
+	fi; \
+	if find deploy/certbot/live -mindepth 1 -maxdepth 1 \( -type d -o -type l \) ! -name current -print -quit | grep -q . || \
+	   find deploy/certbot/archive -mindepth 1 -maxdepth 1 -type d -print -quit | grep -q . || \
+	   find deploy/certbot/renewal -mindepth 1 -maxdepth 1 -type f -name '*.conf' -print -quit | grep -q .; then \
+	  echo "Existing Certbot certificate lineage/state found; refusing to create a new lineage or replace a live proxy." >&2; exit 1; \
+	fi; \
+	proxy_id="$$($(PROD_COMPOSE) ps --status running -q proxy || true)"; \
+	if [ -n "$$proxy_id" ]; then \
+	  proxy_conf="$$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/etc/nginx/nginx.conf"}}{{.Source}}{{end}}{{end}}' "$$proxy_id")"; \
+	  case "$$proxy_conf" in */deploy/nginx.acme.conf) ;; *) \
+	    echo "A proxy is already running with a non-ACME configuration ($$proxy_conf); refusing to replace it." >&2; exit 1 ;; \
+	  esac; \
+	fi; \
+	mkdir -p deploy/certbot-webroot deploy/certbot-lib deploy/certbot-log; \
+	echo "Starting HTTP-only ACME proxy. Ensure public inbound TCP/80 reaches this host."; \
+	$(ACME_COMPOSE) up -d --no-deps proxy; \
 	docker run --rm \
-	  -v "$(PWD)/deploy/certbot:/var/www/certbot" \
-	  -v "$(PWD)/deploy/certs:/etc/letsencrypt" \
-	  certbot/certbot certonly --webroot -w /var/www/certbot \
-	    -d "$(DOMAIN)" --email "$(EMAIL)" --agree-tos --no-eff-email
-	@echo
-	@echo "certificates in deploy/certs/. Check the filenames against"
-	@echo "deploy/nginx.https.conf (fullchain.pem / privkey.pem), then 'make up-prod'."
+	  -v "$(PWD)/deploy/certbot:/etc/letsencrypt" \
+	  -v "$(PWD)/deploy/certbot-lib:/var/lib/letsencrypt" \
+	  -v "$(PWD)/deploy/certbot-log:/var/log/letsencrypt" \
+	  -v "$(PWD)/deploy/certbot-webroot:/var/www/certbot" \
+	  certbot/certbot:v5.12.1@sha256:413b8d8eecba42541b89c2e0fa9bcc858ac110447371a7f4fd79b789283344dc certonly --webroot -w /var/www/certbot \
+	    --cert-name "$$domain" -d "$$domain" --email "$$email" \
+	    --agree-tos --no-eff-email --non-interactive; \
+	test -s "deploy/certbot/live/$$domain/fullchain.pem"; \
+	test -s "deploy/certbot/live/$$domain/privkey.pem"; \
+	ln -s "$$domain" deploy/certbot/live/current; \
+	echo "Certificate issued. Run make prod-check and make up-prod to activate HTTPS."
 
-## Renew. Wire into cron on the host: 17 3 * * * cd <repo> && make renew-certs
-## then reload nginx. certbot's own container has no timer.
+## Schedule this target twice daily with cron or systemd on the production host.
+## Certbot reuses the saved webroot config and Nginx is reloaded after renewal.
 renew-certs:
+	@mkdir -p deploy/certbot-lib deploy/certbot-log
 	docker run --rm \
-	  -v "$(PWD)/deploy/certbot:/var/www/certbot" \
-	  -v "$(PWD)/deploy/certs:/etc/letsencrypt" \
-	  certbot/certbot renew --webroot -w /var/www/certbot
+	  -v "$(PWD)/deploy/certbot:/etc/letsencrypt" \
+	  -v "$(PWD)/deploy/certbot-lib:/var/lib/letsencrypt" \
+	  -v "$(PWD)/deploy/certbot-log:/var/log/letsencrypt" \
+	  -v "$(PWD)/deploy/certbot-webroot:/var/www/certbot" \
+	  certbot/certbot:v5.12.1@sha256:413b8d8eecba42541b89c2e0fa9bcc858ac110447371a7f4fd79b789283344dc renew --quiet
 	$(PROD_COMPOSE) exec -T proxy nginx -s reload
 
 ## ---------------------------------------------------------------------------
@@ -370,10 +465,17 @@ renew-certs:
 ## ---------------------------------------------------------------------------
 
 ## Verified, restorable, timestamped dump into backups/ (gitignored).
-## Copies off this machine -- a backup on the same disk as the database is
-## not a backup.
+## The script also restores to a temporary database, so allow free database
+## storage for a second copy and keep a separate off-host backup.
 backup:
 	$(SCRIPTS)/backup.sh
+
+## Encrypt and upload a previously verified local dump to the configured rclone remote.
+## Example: make backup-offsite FILE=backups/ktm_bus_route_finder-....dump
+## Requires age, rclone, BACKUP_REMOTE, BACKUP_AGE_RECIPIENT, and a private rclone config.
+backup-offsite:
+	@test -n "$(FILE)" || { echo "usage: make backup-offsite FILE=<verified .dump>" >&2; exit 2; }
+	bash $(SCRIPTS)/backup-offsite.sh "$(FILE)"
 
 ## Restore a dump. Refuses to overwrite a non-empty database unless
 ## FORCE_REPLACE=1, and takes a safety backup first when it does.
