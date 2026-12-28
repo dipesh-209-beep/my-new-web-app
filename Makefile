@@ -327,18 +327,25 @@ prod-migrate: prod-check
 	$(PROD_COMPOSE) up -d --wait db redis
 	@set -euo pipefail; \
 	was_proxy=0; was_backend=0; \
-	if [ -n "$$($(PROD_COMPOSE) ps --status running -q proxy)" ]; then was_proxy=1; fi; \
-	if [ -n "$$($(PROD_COMPOSE) ps --status running -q backend)" ]; then was_backend=1; fi; \
-	echo "==> stopping public ingress and API workers for the migration maintenance window"; \
-	$(PROD_COMPOSE) stop proxy backend; \
-	if ! $(SCRIPTS)/backup.sh; then \
-	  echo "Backup verification failed; no migration was applied." >&2; \
-	  if [ "$$was_proxy" = 1 ] && [ "$$was_backend" = 1 ]; then \
-	    echo "Restarting the previously running API/proxy stack." >&2; \
-	    $(PROD_COMPOSE) up -d proxy backend; \
+	if [ -n "$($(PROD_COMPOSE) ps --status running -q proxy)" ]; then was_proxy=1; fi; \
+	if [ -n "$($(PROD_COMPOSE) ps --status running -q backend)" ]; then was_backend=1; fi; \
+	restore_previous_app() { \
+	  if [ "$was_proxy" = 1 ] && [ "$was_backend" = 1 ]; then \
+	    echo "Restarting the previously running API/proxy stack and waiting for health." >&2; \
+	    $(PROD_COMPOSE) up -d --wait proxy backend || { echo "CRITICAL: previous API/proxy stack did not recover." >&2; return 1; }; \
 	  else \
 	    echo "No complete API/proxy stack was running before the maintenance window; leaving services stopped." >&2; \
 	  fi; \
+	}; \
+	echo "==> stopping public ingress and API workers for the migration maintenance window"; \
+	if ! $(PROD_COMPOSE) stop proxy backend; then \
+	  echo "Stopping the application stack failed; no migration was attempted." >&2; \
+	  restore_previous_app || true; \
+	  exit 1; \
+	fi; \
+	if ! $(SCRIPTS)/backup.sh; then \
+	  echo "Backup verification failed; no migration was applied." >&2; \
+	  restore_previous_app || true; \
 	  exit 1; \
 	fi; \
 	$(PROD_COMPOSE) run --rm --no-deps backend alembic upgrade head
