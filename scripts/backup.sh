@@ -86,8 +86,13 @@ cleanup() {
 trap cleanup EXIT
 
 echo "==> dumping $DB_NAME to $(basename "$out")"
+# Dump as the local-only maintenance superuser, not the restricted
+# application login. The latter cannot read PostGIS-owned schemas such as
+# tiger; omitting those schemas would make this archive incomplete. The
+# archive still excludes owner and ACL metadata, and restores transfer all
+# recreated objects to DB_USER in restore.sh.
 docker_db \
-    pg_dump --username "$DB_USER" --dbname "$DB_NAME" \
+    pg_dump --username "$DB_MAINTENANCE_USER" --dbname "$DB_NAME" \
             --format custom --compress 9 --no-owner --no-privileges \
     > "$out.tmp"
 
