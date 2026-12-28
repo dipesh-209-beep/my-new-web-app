@@ -241,6 +241,38 @@ jobs:
         run: npm run build:production
 
 
+  dependency-lock-refresh:
+    # Temporary, PR-branch-only resolver pass. It emits an artifact so the
+    # reviewed lockfile can be committed explicitly, not pushed by CI.
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'fix/production-deployment-hardening' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install the committed dependency graph
+        run: npm ci
+      - name: Apply npm's compatible security fixes to the lockfile
+        continue-on-error: true
+        run: npm audit fix --package-lock-only --ignore-scripts
+      - name: Check the refreshed lockfile can be installed
+        continue-on-error: true
+        run: npm ci
+      - name: Publish refreshed lockfile for review
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: npm-audit-fixed-lockfile
+          path: frontend/package-lock.json
+          if-no-files-found: error
+          retention-days: 1
+
   deployment-config:
     runs-on: ubuntu-latest
     steps:
