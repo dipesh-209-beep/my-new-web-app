@@ -47,7 +47,7 @@ if [[ "$BACKUP_REMOTE" =~ [[:space:]] || "$BACKUP_REMOTE" == *$'\n'* || "$BACKUP
 fi
 BACKUP_REMOTE="${BACKUP_REMOTE%/}"
 remote_path="${BACKUP_REMOTE#*:}"
-[[ -n "$remote_path" && "$remote_path" != /* && "$remote_path" != *'//' * ]] || die "BACKUP_REMOTE must use a relative remote path"
+[[ -n "$remote_path" && "$remote_path" != /* && "$remote_path" != *"//"* ]] || die "BACKUP_REMOTE must use a relative remote path"
 IFS='/' read -r -a remote_parts <<< "$remote_path"
 for part in "${remote_parts[@]}"; do
     [[ "$part" != "." && "$part" != ".." ]] || die "BACKUP_REMOTE must not contain '.' or '..' path components"
