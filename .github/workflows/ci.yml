@@ -260,16 +260,24 @@ jobs:
             postgis/postgis:15-3.4 >/dev/null
           state=""
           for attempt in {1..90}; do
-            state="$(docker exec "$name" psql --username ktm_bus --dbname postgres --tuples-only --no-align -c "SELECT CASE WHEN rolcanlogin AND NOT rolsuper AND rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls THEN 'restricted' ELSE 'unexpected' END FROM pg_roles WHERE rolname='ktm_bus'" 2>/dev/null || true)"
+            state="$(docker exec "$name" psql --username ktm_bus_maintenance --dbname postgres --tuples-only --no-align -c "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname='ktm_bus' AND rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls) AND EXISTS (SELECT 1 FROM pg_authid WHERE rolname='ktm_bus_maintenance' AND rolcanlogin AND rolsuper AND rolpassword IS NULL) AND NOT EXISTS (SELECT 1 FROM pg_hba_file_rules WHERE type LIKE 'host%' AND auth_method='trust') THEN 'restricted' ELSE 'unexpected' END" 2>/dev/null || true)"
             [ "$state" = restricted ] && break
             sleep 1
           done
-          [ "$state" = restricted ] || { echo "fresh-volume init did not restrict ktm_bus (state=$state)" >&2; docker logs "$name" >&2; exit 1; }
+          [ "$state" = restricted ] || { echo "fresh-volume init did not isolate maintenance and restrict ktm_bus (state=$state)" >&2; docker logs "$name" >&2; exit 1; }
           extension_count="$(docker exec "$name" psql --username ktm_bus --dbname ktm_bus_route_finder --tuples-only --no-align -c "SELECT count(*) FROM pg_extension WHERE extname='postgis'")"
           [ "$extension_count" = 1 ] || { echo "PostGIS extension was not initialized before role demotion" >&2; exit 1; }
-          docker exec "$name" createdb --username ktm_bus ktm_bus_init_privilege_test
-          docker exec "$name" dropdb --username ktm_bus ktm_bus_init_privilege_test
-          echo "fresh PostGIS init retained the extension and demoted the app role successfully"
+          if docker exec "$name" createdb --username ktm_bus ktm_bus_app_create_db_must_fail; then
+            echo "API role unexpectedly has CREATEDB" >&2
+            exit 1
+          fi
+          docker exec "$name" createdb --username ktm_bus_maintenance ktm_bus_init_privilege_test
+          docker exec "$name" dropdb --username ktm_bus_maintenance ktm_bus_init_privilege_test
+          if docker exec -e PGPASSWORD=wrong "$name" psql --host=127.0.0.1 --username ktm_bus_maintenance --dbname postgres -c "SELECT 1"; then
+            echo "maintenance role unexpectedly authenticated over TCP" >&2
+            exit 1
+          fi
+          echo "fresh PostGIS init retained the extension and isolated maintenance privileges successfully"
       - name: Test shell syntax, Makefile expansions and production Nginx configuration
         run: |
           bash -n backend/scripts/prepare_osrm_data.sh scripts/backup.sh scripts/restore.sh
