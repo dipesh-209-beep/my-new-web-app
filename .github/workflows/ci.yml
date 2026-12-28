@@ -222,12 +222,13 @@ jobs:
         # `npm ci` installs exactly the committed lockfile; `npm install`
         # could silently resolve newer, unvetted transitive versions.
         run: npm ci
-      - name: Dependency audit (npm, production deps)
-        # Only runtime dependencies gate the build. The dev toolchain
-        # (eslint-config-next, the tailwind/postcss chain) carries advisories
-        # that never ship, and clearing those needs a breaking Tailwind 4
-        # bump; runtime deps must be clean at high severity. (AUD-013)
-        run: npm audit --omit=dev --audit-level=high
+      - name: Dependency audit (npm, production dependencies)
+        # Fail on moderate or higher advisories in the shipped dependency tree.
+        run: npm audit --omit=dev --audit-level=moderate
+      - name: Dependency audit (npm, complete dependency tree)
+        # Development tooling is not shipped, but high/critical issues still
+        # fail CI so the build toolchain cannot quietly accumulate severe risk.
+        run: npm audit --audit-level=high
       - name: Lint
         run: npm run lint
       - name: Test
