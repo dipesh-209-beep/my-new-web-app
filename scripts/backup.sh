@@ -52,21 +52,9 @@ fi
 
 timestamp() { date -u +%Y%m%dT%H%M%SZ; }
 
-# The password comes from the root .env, which is where docker-compose
-# reads it from too, so the two cannot drift apart silently.
+# Docker injects POSTGRES_PASSWORD into the database container. Read it
+# there instead of placing the secret in a docker exec command-line argument.
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ENV_FILE="${ENV_FILE:-$REPO_ROOT/.env}"
-
-if [[ ! -f "$ENV_FILE" ]]; then
-    echo "error: $ENV_FILE not found -- run 'make backend-env' first" >&2
-    exit 1
-fi
-
-POSTGRES_PASSWORD="$(grep -E '^POSTGRES_PASSWORD=' "$ENV_FILE" | cut -d= -f2-)"
-if [[ -z "$POSTGRES_PASSWORD" ]]; then
-    echo "error: POSTGRES_PASSWORD not set in $ENV_FILE" >&2
-    exit 1
-fi
 
 if ! docker ps --format '{{.Names}}' | grep -qx "$DB_CONTAINER"; then
     echo "error: container '$DB_CONTAINER' is not running." >&2
@@ -74,13 +62,19 @@ if ! docker ps --format '{{.Names}}' | grep -qx "$DB_CONTAINER"; then
     exit 1
 fi
 
+docker_db() {
+    docker exec -i "$DB_CONTAINER" sh -c \
+        'export PGPASSWORD="${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set in DB container}"; exec "$@"' \
+        sh "$@"
+}
+
 mkdir -p "$BACKUP_DIR"
 out="$BACKUP_DIR/${DB_NAME}-$(timestamp)-$$.dump"
 verify_db=""
 verify_db_created=0
 cleanup() {
     if [[ "$verify_db_created" == "1" ]]; then
-        docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
+        docker_db \
             dropdb --if-exists --username "$DB_MAINTENANCE_USER" "$verify_db" >/dev/null 2>&1 || true
     fi
     rm -f "$out.tmp"
@@ -88,7 +82,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo "==> dumping $DB_NAME to $(basename "$out")"
-docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
+docker_db \
     pg_dump --username "$DB_USER" --dbname "$DB_NAME" \
             --format custom --compress 9 --no-owner --no-privileges \
     > "$out.tmp"
@@ -110,7 +104,7 @@ rm -f "$out.verify.log"
 # Restore into a scratch database on this same server before publishing the dump.
 verify_db="${DB_NAME:0:30}_verify_$(date -u +%H%M%S)_$$"
 echo "==> test-restoring into temporary database $verify_db"
-if ! docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
+if ! docker_db \
         createdb --username "$DB_MAINTENANCE_USER" "$verify_db"; then
     echo "error: could not create the temporary restore-verification database" >&2
     exit 1
@@ -124,7 +118,7 @@ if ! docker exec -i -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
     exit 1
 fi
 rm -f "$out.restore.log"
-docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
+docker_db \
     dropdb --if-exists --username "$DB_MAINTENANCE_USER" "$verify_db"
 verify_db_created=0
 echo "==> actual restore verification passed"
