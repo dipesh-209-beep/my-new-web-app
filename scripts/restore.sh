@@ -84,7 +84,7 @@ fi
 
 # Do not turn a failed inspection into "0 rows". Unknown database state must
 # never be interpreted as an empty target.
-if ! rows="$(psql_q "$DB_NAME" "SELECT count(*) FROM pg_class WHERE relkind IN ('r','m') AND relnamespace = 'public'::regnamespace")"; then
+if ! rows="$(psql_q "$DB_NAME" "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','m') AND n.nspname = 'public' AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')")"; then
     echo "error: could not inspect target database '$DB_NAME'; refusing to restore" >&2
     exit 1
 fi
