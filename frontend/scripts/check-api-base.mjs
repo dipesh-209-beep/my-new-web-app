@@ -20,9 +20,8 @@
  * case. Running plain `npm run build` (CI, local compile checks) is
  * unaffected -- this script only fails when it is actually invoked.
  *
- * Escapes, for deliberately non-production builds:
+ * Escape for deliberately non-production compile checks only:
  *   ALLOW_DEFAULT_API_BASE=1  accept the :8000 fallback
- *   ALLOW_LOCAL_API_BASE=1    accept a localhost/127.0.0.1 override
  */
 
 const raw = process.env.NEXT_PUBLIC_API_BASE_URL;
@@ -46,16 +45,15 @@ if (raw) {
     fail(`NEXT_PUBLIC_API_BASE_URL is not a valid absolute URL: ${JSON.stringify(raw)}`);
   }
 
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    fail(`NEXT_PUBLIC_API_BASE_URL must use http or https, got ${url.protocol}`);
+  if (url.protocol !== "https:") {
+    fail(`NEXT_PUBLIC_API_BASE_URL must use https in a production bundle, got ${url.protocol}`);
   }
 
   const host = url.hostname;
-  if ((host === "localhost" || host === "127.0.0.1" || host === "::1") && process.env.ALLOW_LOCAL_API_BASE !== "1") {
+  if (host === "localhost" || host === "127.0.0.1" || host === "::1") {
     fail(
-      `NEXT_PUBLIC_API_BASE_URL points at ${host} (${raw}). A bundle built with a ` +
-        "loopback API base only works when the browser and the API run on the same " +
-        "machine. Set ALLOW_LOCAL_API_BASE=1 if that is intentional.",
+      `NEXT_PUBLIC_API_BASE_URL points at ${host} (${raw}). A production browser bundle ` +
+        "must use the publicly reachable HTTPS API origin.",
     );
   }
 
