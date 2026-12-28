@@ -151,7 +151,7 @@ fi
 verify_db="${DB_NAME:0:25}_restore_verify_$(date -u +%H%M%S)_$$"
 echo "==> test-restoring archive into temporary database $verify_db"
 if ! docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
-        createdb --username "$DB_USER" "$verify_db"; then
+        createdb --username "$DB_USER" --template=template_postgis "$verify_db"; then
     echo "error: could not create the temporary restore-verification database" >&2
     exit 1
 fi
