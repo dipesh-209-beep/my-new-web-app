@@ -36,6 +36,7 @@ umask 077
 
 DB_NAME="${DB_NAME:-ktm_bus_route_finder}"
 DB_USER="${DB_USER:-ktm_bus}"
+DB_MAINTENANCE_USER="${DB_MAINTENANCE_USER:-ktm_bus_maintenance}"
 DB_CONTAINER="${DB_CONTAINER:-ktm_bus_db}"
 BACKUP_DIR="${BACKUP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/backups}"
 KEEP="${KEEP:-7}"
@@ -80,7 +81,7 @@ verify_db_created=0
 cleanup() {
     if [[ "$verify_db_created" == "1" ]]; then
         docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
-            dropdb --if-exists --username "$DB_USER" "$verify_db" >/dev/null 2>&1 || true
+            dropdb --if-exists --username "$DB_MAINTENANCE_USER" "$verify_db" >/dev/null 2>&1 || true
     fi
     rm -f "$out.tmp"
 }
@@ -110,13 +111,13 @@ rm -f "$out.verify.log"
 verify_db="${DB_NAME:0:30}_verify_$(date -u +%H%M%S)_$$"
 echo "==> test-restoring into temporary database $verify_db"
 if ! docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
-        createdb --username "$DB_USER" --template=template_postgis "$verify_db"; then
+        createdb --username "$DB_MAINTENANCE_USER" "$verify_db"; then
     echo "error: could not create the temporary restore-verification database" >&2
     exit 1
 fi
 verify_db_created=1
 if ! docker exec -i -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
-        pg_restore --exit-on-error --username "$DB_USER" --dbname "$verify_db" \
+        pg_restore --exit-on-error --username "$DB_MAINTENANCE_USER" --dbname "$verify_db" \
                    --no-owner --no-privileges < "$out.tmp" > /dev/null 2>"$out.restore.log"; then
     echo "error: archive could not be restored into the temporary verification database" >&2
     cat "$out.restore.log" >&2
