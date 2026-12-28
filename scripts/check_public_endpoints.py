@@ -29,7 +29,14 @@ def validate(public_host: str, raw_origins: str) -> list[str]:
             pass
         else:
             errors.append("PUBLIC_HOST must be a DNS hostname for this HTTP-01 certificate workflow")
-        if host.lower().endswith((".example", ".test", ".invalid", ".localhost", ".local")):
+        if len(host.split(".")) < 2:
+            errors.append("PUBLIC_HOST must be a fully qualified public DNS hostname")
+        if (
+            host.lower() in {"example.com", "example.org", "example.net"}
+            or host.lower().endswith(
+                (".example", ".example.com", ".example.org", ".example.net", ".test", ".invalid", ".localhost", ".local")
+            )
+        ):
             errors.append("PUBLIC_HOST uses a reserved or non-public DNS suffix")
 
     origins = [item.strip() for item in raw_origins.split(",") if item.strip()]
@@ -57,22 +64,31 @@ def validate(public_host: str, raw_origins: str) -> list[str]:
             errors.append(f"Production CORS origin has an invalid port: {origin!r}")
             continue
         hostname = parsed.hostname.lower()
-        if hostname in {"localhost", "127.0.0.1", "example.com", "example.org", "example.net"} or hostname.endswith(
-            (".example", ".test", ".invalid", ".localhost", ".local")
-        ):
-            errors.append(f"Production CORS origin is a placeholder or loopback address: {origin!r}")
-            continue
         try:
             address = ipaddress.ip_address(hostname)
         except ValueError:
             address = None
-        if address and (
+        if address is None:
+            labels = hostname.split(".")
+            if len(labels) < 2 or any(
+                not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                for label in labels
+            ):
+                errors.append(f"Production CORS origin must use a valid fully qualified DNS hostname: {origin!r}")
+                continue
+            if hostname in {"example.com", "example.org", "example.net"} or hostname.endswith(
+                (".example", ".example.com", ".example.org", ".example.net", ".test", ".invalid", ".localhost", ".local")
+            ):
+                errors.append(f"Production CORS origin uses a reserved hostname: {origin!r}")
+                continue
+        elif (
             address.is_private
             or address.is_loopback
             or address.is_link_local
             or address.is_unspecified
         ):
             errors.append(f"Production CORS origin must not use a private or loopback IP: {origin!r}")
+            continue
     return errors
 
 
