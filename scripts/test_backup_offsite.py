@@ -124,7 +124,7 @@ else:
         env = self.env.copy()
         env.update(overrides)
         return subprocess.run(
-            [str(SCRIPT), str(file or self.dump)],
+            ["bash", str(SCRIPT), str(file or self.dump)],
             env=env,
             capture_output=True,
             text=True,
