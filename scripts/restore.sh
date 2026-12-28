@@ -72,7 +72,7 @@ docker_db() {
 }
 
 psql_q() {
-    docker exec -i -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
+    docker_db \
         psql --set=ON_ERROR_STOP=1 --username "$DB_USER" --dbname "$1" \
              --tuples-only --no-align -c "$2"
 }
@@ -114,7 +114,7 @@ echo "==> archive: $FILE ($(du -h "$FILE" | cut -f1))"
 echo "==> target:  $DB_NAME (public tables currently: $rows)"
 
 # Parse the archive TOC once and fail explicitly if pg_restore cannot read it.
-if ! docker exec -i -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
+if ! docker_db \
         pg_restore --list < "$FILE" > "$out_toc" 2> "$out_error"; then
     echo "error: archive table-of-contents validation failed" >&2
     cat "$out_error" >&2
@@ -164,7 +164,7 @@ if ! docker_db \
     exit 1
 fi
 verify_db_created=1
-if ! docker exec -i -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
+if ! docker_db \
         pg_restore --exit-on-error --single-transaction --username "$DB_MAINTENANCE_USER" \
                    --dbname "$verify_db" --no-owner --no-privileges \
                    < "$FILE" > /dev/null 2> "$out_error"; then
@@ -189,7 +189,7 @@ if [[ "$rows" != "0" ]]; then
 fi
 
 echo "==> preparing the restore SQL and ownership transfer"
-if ! docker exec -i -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
+if ! docker_db \
         pg_restore --clean --if-exists --no-owner --no-privileges --file - < "$FILE" > "$out_restore_sql"; then
     echo "error: could not generate restore SQL from the validated archive" >&2
     exit 1
@@ -197,7 +197,7 @@ fi
 printf '\nREASSIGN OWNED BY %s TO %s;\n' "$DB_MAINTENANCE_USER" "$DB_USER" >> "$out_restore_sql"
 
 echo "==> restoring in one transaction and returning object ownership to $DB_USER"
-if ! docker exec -i -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
+if ! docker_db \
         psql --set=ON_ERROR_STOP=1 --single-transaction --username "$DB_MAINTENANCE_USER" \
              --dbname "$DB_NAME" < "$out_restore_sql"; then
     echo >&2
