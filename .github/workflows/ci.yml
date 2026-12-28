@@ -228,7 +228,7 @@ jobs:
           # little time on a large repo; this one is small.
           fetch-depth: 0
       - name: Scan the working tree and full history for secrets
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0 (Node 24)
         env:
           # Requires a GitHub token with security-events write on
           # repositories where that is available. Without it gitleaks falls
@@ -275,6 +275,11 @@ jobs:
                    deploy/certbot/live/example.com/privkey.pem \
                    deploy/certbot/renewal/example.com.conf \
                    deploy/certbot-webroot/.well-known/acme-challenge/x \
+                   deploy/certbot-lib/locks/renew.lock \
+                   deploy/certbot-log/letsencrypt.log \
+                   backend/nepal-latest.osm.pbf \
+                   backend/nepal-latest.osm.pbf.md5 \
+                   backend/osrm-data/nepal-latest.osrm \
                    backups/dump.dump .env backend/.env; do
             if ! git check-ignore -q "$f"; then
               echo "::error file=$f::is NOT gitignored but holds secrets; add a .gitignore rule"
