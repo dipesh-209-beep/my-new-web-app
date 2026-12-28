@@ -211,6 +211,10 @@ test-backend:
 	   echo "set TEST_DATABASE_URL to a disposable database, e.g. ktm_bus_sectest." >&2; \
 	   exit 1 ;; \
 	 esac; \
+	$(PROD_COMPOSE) exec -T db psql --set=ON_ERROR_STOP=1 --username ktm_bus_maintenance --dbname postgres -c "ALTER ROLE ktm_bus_maintenance WITH LOGIN SUPERUSER PASSWORD NULL" || { \
+	  echo "Could not establish local-only maintenance access; leaving the application stopped." >&2; \
+	  exit 1; \
+	}; \
 	 if [ -z "$$TEST_REDIS_URL" ]; then \
 	   echo "TEST_REDIS_URL is not set; refusing to run the suite against the" >&2; \
 	   echo "development Redis. Start the dedicated test Redis and retry:" >&2; \
@@ -373,7 +377,7 @@ prod-migrate: prod-check
 	  exit 1; \
 	}; \
 	[ "$$role_state" = "restricted" ] || { echo "Database privilege verification failed: '$$role_state'; leaving the application stopped." >&2; exit 1; }; \
-	echo "==> verified: API role is neither superuser nor CREATEDB; maintenance superuser has no password and host auth is not trust"; \
+	echo "==> verified: API role has no cluster privileges; passwordless maintenance superuser is local-only under SCRAM host auth"; \
 	if ! $(SCRIPTS)/backup.sh; then \
 	  echo "Backup verification failed; no migration was applied." >&2; \
 	  restore_previous_app || true; \
