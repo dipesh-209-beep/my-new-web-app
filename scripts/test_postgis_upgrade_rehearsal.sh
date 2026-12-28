@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Disposable, CI-only PostgreSQL/PostGIS major-version restore rehearsal.
+# This proves logical-restore mechanics only; the pinned 3.7.0 target is not
+# production-approved. See docs/production-db-migration-gate.md before changing
+# the target digest or promoting any image for a production cutover.
 #
 # Clones the migrated/imported PostgreSQL 15 / PostGIS 3.4 CI database, removes
 # only legacy optional geocoder extensions from that disposable clone using
