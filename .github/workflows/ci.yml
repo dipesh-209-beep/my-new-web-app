@@ -84,6 +84,38 @@ jobs:
           python -m pip install --upgrade "pip>=26.2" "setuptools>=83.0.0"
           pip install pip-audit
           pip-audit
+      - name: Verify migrations and app workload can use a non-superuser database role
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg2
+
+          dsn = os.environ["DATABASE_URL"]
+          conn = psycopg2.connect(dsn)
+          conn.autocommit = True
+          with conn.cursor() as cur:
+              cur.execute(
+                  "ALTER ROLE ktm_bus NOSUPERUSER CREATEDB NOCREATEROLE "
+                  "NOREPLICATION NOBYPASSRLS"
+              )
+          conn.close()
+
+          # Reconnect so the test uses the role attributes seen by new sessions.
+          conn = psycopg2.connect(dsn)
+          conn.autocommit = True
+          with conn.cursor() as cur:
+              cur.execute(
+                  "SELECT rolsuper, rolcreatedb, rolcreaterole, "
+                  "rolreplication, rolbypassrls "
+                  "FROM pg_roles WHERE rolname = current_user"
+              )
+              flags = cur.fetchone()
+              assert flags == (False, True, False, False, False), flags
+              cur.execute("CREATE DATABASE ktm_bus_role_privilege_test")
+              cur.execute("DROP DATABASE ktm_bus_role_privilege_test")
+          conn.close()
+          print("application role is non-superuser; migration/backup CREATEDB capability is retained")
+          PY
       - run: alembic upgrade head
       - name: Load sample dataset (data/processed/*_clean.csv)
         # Several tests assert against real stop/route IDs from the
