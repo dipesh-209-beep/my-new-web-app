@@ -185,7 +185,8 @@ jobs:
         run: python3 scripts/test_check_public_endpoints.py
       - name: Test shell syntax, Makefile expansions and production Nginx configuration
         run: |
-          bash -n backend/scripts/prepare_osrm_data.sh scripts/backup.sh
+          bash -n backend/scripts/prepare_osrm_data.sh scripts/backup.sh scripts/restore.sh
+          python3 scripts/test_restore_safety.py
           docker run --rm --entrypoint sh nginx:1.31.11-alpine -c 'command -v wget'
           make -n prod-check > /tmp/prod-check.commands
           bash -n /tmp/prod-check.commands
