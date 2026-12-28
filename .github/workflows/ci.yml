@@ -172,6 +172,18 @@ jobs:
             exit 1
           fi
           echo "production backup and restore scripts, ownership transfer and local-only maintenance passed"
+
+          # Rehearse a real logical migration from the legacy PostgreSQL 15 /
+          # PostGIS 3.4 service into a disposable, digest-pinned PG17 / PostGIS
+          # 3.7 container. The script deletes its container and anonymous
+          # volume on exit; no source volume is reused or modified.
+          SOURCE_DB_CONTAINER="$db_container" \
+          SOURCE_DB_NAME="$DB_NAME" \
+          DB_USER="$DB_USER" \
+          DB_MAINTENANCE_USER="$DB_MAINTENANCE_USER" \
+          TARGET_IMAGE="postgis/postgis:17-3.7@sha256:188e1d7cc374050c24805fa1e92b97f542dab6ddd402bbfd7eee5e4e6a6afa08" \
+          FILE="$archive" \
+          ./scripts/test_postgis_upgrade_rehearsal.sh
       - run: pytest
       - name: Run the TEST_REDIS_URL guard tests
         # scripts/test_check_test_redis.py lives outside backend/, so the
@@ -297,7 +309,7 @@ jobs:
           echo "fresh PostGIS init retained the extension and isolated maintenance privileges successfully"
       - name: Test shell syntax, Makefile expansions and production Nginx configuration
         run: |
-          bash -n backend/scripts/prepare_osrm_data.sh scripts/backup.sh scripts/restore.sh
+          bash -n backend/scripts/prepare_osrm_data.sh scripts/backup.sh scripts/restore.sh scripts/test_postgis_upgrade_rehearsal.sh
           python3 scripts/test_restore_safety.py
           docker run --rm --entrypoint sh nginx:1.31.11-alpine -c 'command -v wget'
           make -n prod-check > /tmp/prod-check.commands
