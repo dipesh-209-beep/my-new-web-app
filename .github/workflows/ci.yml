@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, feature/congestion-gradient]
   push:
     branches: [main]
 
@@ -154,6 +154,32 @@ jobs:
         run: npm test
       - name: Build
         run: npm run build
+      - name: Production API-base check and build
+        env:
+          NEXT_PUBLIC_API_BASE_URL: https://api.example.test
+        run: npm run build:production
+
+
+  deployment-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Supply non-secret values for Compose model validation
+        run: |
+          cp backend/.env.example backend/.env
+          cat > .env <<'EOF'
+          POSTGRES_PASSWORD=ci-postgres-password-not-used-outside-this-job
+          REDIS_PASSWORD=ci-redis-password-not-used-outside-this-job
+          PUBLIC_HOST=api.example.test
+          PUBLIC_CORS_ORIGINS=https://app.example.test
+          EOF
+      - name: Validate production and ACME Compose models
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.acme.yml config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml config --format json | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]; ports=sorted(int(p["published"]) for p in s["proxy"].get("ports", [])); assert ports == [80,443], ports; assert all(not v.get("ports") for n,v in s.items() if n != "proxy")'
+      - name: Test plain HTTP, ACME and TLS Nginx configurations
+        run: make nginx-check
 
   # ---------------------------------------------------------------------
   # Secret scanning
@@ -223,9 +249,10 @@ jobs:
           # is silent -- nothing fails until someone runs `git add .` on a
           # machine that happens to hold a real certificate.
           set -e
-          for f in deploy/certs/privkey.pem deploy/certs/fullchain.pem \
-                   deploy/certs/live/example.com/privkey.pem \
-                   deploy/certbot/.well-known-acme-challenge/x \
+          for f in deploy/certbot/live/current/privkey.pem \
+                   deploy/certbot/live/example.com/privkey.pem \
+                   deploy/certbot/renewal/example.com.conf \
+                   deploy/certbot-webroot/.well-known/acme-challenge/x \
                    backups/dump.dump .env backend/.env; do
             if ! git check-ignore -q "$f"; then
               echo "::error file=$f::is NOT gitignored but holds secrets; add a .gitignore rule"
@@ -235,7 +262,7 @@ jobs:
           # The placeholders must remain addable, or the directories would
           # not survive a fresh clone and `make certs` would write into a
           # path the bind mount does not have.
-          for f in deploy/certs/.gitkeep deploy/certbot/.gitkeep; do
+          for f in deploy/certbot/.gitkeep deploy/certbot-webroot/.gitkeep; do
             if git check-ignore -q "$f"; then
               echo "::error file=$f::placeholder is gitignored; the directory will not survive a clone"
               exit 1
