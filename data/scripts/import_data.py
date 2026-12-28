@@ -188,6 +188,12 @@ def main() -> None:
         with conn:
             with conn.cursor() as cur:
                 if args.only_if_empty:
+                    # Serialize concurrent first-install attempts. ACCESS EXCLUSIVE
+                    # prevents another importer or application writer from adding
+                    # rows after the emptiness check but before COPY completes.
+                    target_tables = ", ".join(table for table, _, _ in TABLES)
+                    cur.execute(f"LOCK TABLE {target_tables} IN ACCESS EXCLUSIVE MODE")
+
                     non_empty = []
                     for table, _, _ in TABLES:
                         cur.execute(f"SELECT EXISTS (SELECT 1 FROM {table} LIMIT 1)")
