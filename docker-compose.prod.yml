@@ -13,11 +13,10 @@
 
 services:
   proxy:
-    # Replaces the plain-HTTP config with the TLS one. Certbot state is
-    # mounted read-only at /etc/letsencrypt; make certs creates live/current
-    # only after successful HTTP-01 issuance. Nginx will refuse to start
-    # intended -- a half-configured TLS edge should fail loudly rather
-    # than serve plain HTTP to a production hostname.
+    # Production ingress: serve HTTPS after make certs has issued a certificate.
+    # Certbot's full state is mounted at /etc/letsencrypt; Nginx reads the
+    # stable live/current symlink created by the certificate bootstrap target.
+    # The separate ACME overlay is used before the first certificate exists.
     volumes:
       - ./deploy/nginx.https.conf:/etc/nginx/nginx.conf:ro
       - ./deploy/proxy_params.conf:/etc/nginx/proxy_params.conf:ro
