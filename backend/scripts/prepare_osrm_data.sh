@@ -187,13 +187,15 @@ if [[ "${#REBUILT_BASES[@]}" -gt 0 ]]; then
     exit 1
   fi
 
-  # Existing routers may have old files memory-mapped. Recreate them using
-  # the exact Compose files/project that created the running containers; a
-  # base-only command would silently remove the development override ports.
-  restart_osrm_routers() {
-    local car_state foot_state metadata config_list project_name project_dir
-    local running_id other_id other_metadata
-    local -a compose_files compose_cmd
+  # Existing routers may have old files memory-mapped. Read the exact Compose
+  # configuration from the running containers before replacing them, then use
+  # that saved command for both the update and any rollback.
+  OSRM_COMPOSE=()
+  OSRM_RESTART_REQUIRED=0
+  resolve_osrm_compose() {
+    local car_state foot_state metadata other_metadata config_list project_name project_dir
+    local running_id other_id compose_file
+    local -a compose_files
 
     car_state="$(docker inspect --format '{{.State.Running}}' osrm_ktm 2>/dev/null || true)"
     foot_state="$(docker inspect --format '{{.State.Running}}' osrm_ktm_foot 2>/dev/null || true)"
@@ -201,6 +203,7 @@ if [[ "${#REBUILT_BASES[@]}" -gt 0 ]]; then
       echo "-- no running OSRM containers to restart"
       return 0
     fi
+    OSRM_RESTART_REQUIRED=1
 
     if [[ "$car_state" == "true" ]]; then
       running_id="osrm_ktm"
@@ -224,21 +227,31 @@ if [[ "${#REBUILT_BASES[@]}" -gt 0 ]]; then
       }
     fi
 
+    [[ "$project_dir" = /* ]] || project_dir="$REPO_ROOT/$project_dir"
     IFS=',' read -r -a compose_files <<< "$config_list"
     [[ "${#compose_files[@]}" -gt 0 ]] || return 1
-    compose_cmd=(docker compose --project-name "$project_name" --project-directory "$project_dir")
+    OSRM_COMPOSE=(docker compose --project-name "$project_name" --project-directory "$project_dir")
     for compose_file in "${compose_files[@]}"; do
+      [[ "$compose_file" = /* ]] || compose_file="$project_dir/$compose_file"
       [[ -f "$compose_file" ]] || {
         echo "error: original Compose file is missing: $compose_file" >&2
+        OSRM_COMPOSE=()
         return 1
       }
-      compose_cmd+=(-f "$compose_file")
+      OSRM_COMPOSE+=(-f "$compose_file")
     done
-
-    "${compose_cmd[@]}" up -d --force-recreate --wait osrm osrm-foot
   }
 
-  if ! restart_osrm_routers; then
+  restart_ok=1
+  if ! resolve_osrm_compose; then
+    restart_ok=0
+  elif [[ "$OSRM_RESTART_REQUIRED" -eq 1 ]]; then
+    if ! "${OSRM_COMPOSE[@]}" up -d --force-recreate --wait osrm osrm-foot; then
+      restart_ok=0
+    fi
+  fi
+
+  if [[ "$restart_ok" -ne 1 ]]; then
     echo "error: OSRM containers failed to reload the new data; restoring the previous data files" >&2
     rollback_ok=1
     for base in "${REBUILT_BASES[@]}"; do
@@ -253,9 +266,11 @@ if [[ "${#REBUILT_BASES[@]}" -gt 0 ]]; then
       echo "CRITICAL: OSRM data rollback was incomplete. Inspect $BACKUP_DIR before proceeding." >&2
     else
       echo "==> previous OSRM data files restored; attempting to restart the previous routers"
-      if ! restart_osrm_routers; then
-        KEEP_BUILD_DIR=1
-        echo "CRITICAL: previous OSRM files were restored but the router restart also failed." >&2
+      if [[ "$OSRM_RESTART_REQUIRED" -eq 1 ]] && [[ "${#OSRM_COMPOSE[@]}" -gt 0 ]]; then
+        if ! "${OSRM_COMPOSE[@]}" up -d --force-recreate --wait osrm osrm-foot; then
+          KEEP_BUILD_DIR=1
+          echo "CRITICAL: previous OSRM files were restored but the router restart also failed." >&2
+        fi
       fi
     fi
     exit 1
