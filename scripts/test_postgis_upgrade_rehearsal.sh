@@ -216,7 +216,7 @@ postgis_version="$(psql_scalar "$TARGET_DB_CONTAINER" "$DB_USER" "$TARGET_DB_NAM
 index_count="$(psql_scalar "$TARGET_DB_CONTAINER" "$DB_USER" "$TARGET_DB_NAME" \
     "SELECT count(*) FROM pg_indexes WHERE schemaname='public' AND tablename='stops' AND indexname='idx_stops_geom' AND indexdef ILIKE '%USING gist%'")"
 trigger_count="$(psql_scalar "$TARGET_DB_CONTAINER" "$DB_USER" "$TARGET_DB_NAME" \
-    "SELECT count(*) FROM information_schema.triggers WHERE trigger_schema='public' AND trigger_name='trg_stops_set_geom'")"
+    "SELECT count(*) FROM pg_trigger WHERE tgrelid='public.stops'::regclass AND tgname='trg_stops_set_geom' AND NOT tgisinternal")"
 [[ "$index_count" == "1" && "$trigger_count" == "1" ]] || {
     echo "error: spatial index or stop-coordinate trigger is missing (index=$index_count trigger=$trigger_count)" >&2
     exit 1
