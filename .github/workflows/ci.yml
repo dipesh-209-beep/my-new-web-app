@@ -158,7 +158,7 @@ jobs:
           test -n "$archive"
 
           # The target starts empty and is owned by the API role.
-          db_exec createdb --username ktm_bus_maintenance --owner=ktm_bus "$scratch"
+          db_exec createdb --username ktm_bus_maintenance --owner=ktm_bus --template=template_postgis "$scratch"
           DB_NAME="$scratch" FILE="$archive" ./scripts/restore.sh
 
           # Verify the restored object ownership is back with the non-superuser API role.
