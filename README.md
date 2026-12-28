@@ -485,15 +485,25 @@ uses the production Compose files and never loads the development override.
 The production Postgres service also mounts
 `deploy/postgres-init/99-harden-ktm-bus.sql` into the official image's
 first-initialization directory. On a fresh database volume, this runs after
-the PostGIS image initialization and removes superuser, role-creation,
-replication and row-security-bypass privileges from the `ktm_bus`
-application login. The role retains `CREATEDB` only because verified
-backup/restore creates temporary databases for full restore checks. For an
-existing database volume, `prod-migrate` stops the API and proxy, inspects
-the role, applies the same restriction if it is still a superuser, and
-re-reads the privilege flags before taking a backup or applying migrations.
-An unexpected role state fails closed. CI tests migrations and data import
-with this restricted role.
+the PostGIS image initialization, creates a separate `ktm_bus_maintenance`
+superuser with no password, and removes all cluster-level privileges from
+the `ktm_bus` application login. The maintenance role is used only through
+`docker exec` over PostgreSQL's local Unix socket. Host connections require
+SCRAM authentication, the role has no password, and the database publishes
+no host port. The API receives only the `ktm_bus` credentials and has no
+`SUPERUSER`, `CREATEDB`, `CREATEROLE`, replication or row-security-bypass
+privileges.
+
+For an existing database volume, `prod-migrate` stops the API and proxy,
+inspects the role state, provisions or resets the local-only maintenance
+role when the application login is still a superuser, demotes the application
+login, and verifies both role attributes and host-auth rules before taking a
+backup or applying migrations. An unexpected state fails closed. Backup
+verification and restore use the maintenance role for scratch databases;
+the restore utility returns object ownership to `ktm_bus` transactionally.
+CI tests fresh-volume initialization, restricted-role migrations/import,
+full backup restore, ownership transfer, and rejection of maintenance-role
+TCP authentication.
 
 ### Subsequent production releases
 
