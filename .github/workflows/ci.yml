@@ -198,6 +198,7 @@ jobs:
           test -f backend/osrm-data/.gitkeep
           grep -q -- '-v "$BACKEND_DIR/$PBF:/tmp/$PBF:ro"' backend/scripts/prepare_osrm_data.sh
           ! grep -q -- '-v "$BACKEND_DIR:/source:ro"' backend/scripts/prepare_osrm_data.sh
+          grep -q 'com.docker.compose.project.config_files' backend/scripts/prepare_osrm_data.sh
           ! grep -q -- '- ./backend:/data:ro' docker-compose.yml
           make nginx-check
 
