@@ -188,20 +188,143 @@ if [[ "$rows" != "0" ]]; then
     }
 fi
 
-echo "==> preparing the restore SQL and ownership transfer"
+echo "==> preparing the restore SQL and application-object ownership transfer"
 if ! docker_db \
         pg_restore --clean --if-exists --no-owner --no-privileges --file - < "$FILE" > "$out_restore_sql"; then
     echo "error: could not generate restore SQL from the validated archive" >&2
     exit 1
 fi
-printf '\nREASSIGN OWNED BY %s TO %s;\n' "$DB_MAINTENANCE_USER" "$DB_USER" >> "$out_restore_sql"
 
-echo "==> restoring in one transaction and returning object ownership to $DB_USER"
+# pg_restore runs as the maintenance superuser so it can recreate extensions
+# and extension-owned objects. A blanket REASSIGN OWNED is unsafe: PostgreSQL
+# refuses to reassign extension objects (including PostGIS) that are required
+# by the database system. Transfer only ordinary application-owned objects,
+# and deliberately leave extension members with their extension owner.
+cat >> "$out_restore_sql" <<EOF
+
+-- Transfer restored application objects without changing extension members.
+DO \\$restore_owner\\$
+DECLARE
+    old_owner oid := '$DB_MAINTENANCE_USER'::regrole;
+    new_owner name := '$DB_USER';
+    item record;
+BEGIN
+    FOR item IN
+        SELECT n.nspname
+        FROM pg_namespace n
+        WHERE n.nspowner = old_owner
+          AND n.nspname NOT LIKE 'pg_%'
+          AND n.nspname <> 'information_schema'
+          AND NOT EXISTS (
+              SELECT 1 FROM pg_depend d
+              WHERE d.classid = 'pg_namespace'::regclass
+                AND d.objid = n.oid
+                AND d.deptype = 'e'
+          )
+        ORDER BY n.nspname
+    LOOP
+        EXECUTE format('ALTER SCHEMA %I OWNER TO %I', item.nspname, new_owner);
+    END LOOP;
+
+    FOR item IN
+        SELECT n.nspname, c.relname, c.relkind
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relowner = old_owner
+          AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+          AND n.nspname NOT LIKE 'pg_%'
+          AND n.nspname <> 'information_schema'
+          AND NOT EXISTS (
+              SELECT 1 FROM pg_depend d
+              WHERE d.classid = 'pg_class'::regclass
+                AND d.objid = c.oid
+                AND d.deptype = 'e'
+          )
+        ORDER BY n.nspname, c.relname
+    LOOP
+        CASE item.relkind
+            WHEN 'S' THEN
+                EXECUTE format('ALTER SEQUENCE %I.%I OWNER TO %I', item.nspname, item.relname, new_owner);
+            WHEN 'v' THEN
+                EXECUTE format('ALTER VIEW %I.%I OWNER TO %I', item.nspname, item.relname, new_owner);
+            WHEN 'm' THEN
+                EXECUTE format('ALTER MATERIALIZED VIEW %I.%I OWNER TO %I', item.nspname, item.relname, new_owner);
+            WHEN 'f' THEN
+                EXECUTE format('ALTER FOREIGN TABLE %I.%I OWNER TO %I', item.nspname, item.relname, new_owner);
+            ELSE
+                EXECUTE format('ALTER TABLE %I.%I OWNER TO %I', item.nspname, item.relname, new_owner);
+        END CASE;
+    END LOOP;
+
+    FOR item IN
+        SELECT n.nspname, t.typname, t.typtype
+        FROM pg_type t
+        JOIN pg_namespace n ON n.oid = t.typnamespace
+        WHERE t.typowner = old_owner
+          AND t.typrelid = 0
+          AND t.typtype IN ('c', 'd', 'e', 'r', 'm')
+          AND n.nspname NOT LIKE 'pg_%'
+          AND n.nspname <> 'information_schema'
+          AND NOT EXISTS (
+              SELECT 1 FROM pg_depend d
+              WHERE d.classid = 'pg_type'::regclass
+                AND d.objid = t.oid
+                AND d.deptype = 'e'
+          )
+        ORDER BY n.nspname, t.typname
+    LOOP
+        IF item.typtype = 'd' THEN
+            EXECUTE format('ALTER DOMAIN %I.%I OWNER TO %I', item.nspname, item.typname, new_owner);
+        ELSE
+            EXECUTE format('ALTER TYPE %I.%I OWNER TO %I', item.nspname, item.typname, new_owner);
+        END IF;
+    END LOOP;
+
+    FOR item IN
+        SELECT n.nspname, p.proname, p.prokind,
+               pg_get_function_identity_arguments(p.oid) AS identity_args
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE p.proowner = old_owner
+          AND n.nspname NOT LIKE 'pg_%'
+          AND n.nspname <> 'information_schema'
+          AND NOT EXISTS (
+              SELECT 1 FROM pg_depend d
+              WHERE d.classid = 'pg_proc'::regclass
+                AND d.objid = p.oid
+                AND d.deptype = 'e'
+          )
+        ORDER BY n.nspname, p.proname
+    LOOP
+        IF item.prokind = 'p' THEN
+            EXECUTE format('ALTER PROCEDURE %I.%I(%s) OWNER TO %I',
+                           item.nspname, item.proname, item.identity_args, new_owner);
+        ELSIF item.prokind = 'a' THEN
+            EXECUTE format('ALTER AGGREGATE %I.%I(%s) OWNER TO %I',
+                           item.nspname, item.proname, item.identity_args, new_owner);
+        ELSE
+            EXECUTE format('ALTER FUNCTION %I.%I(%s) OWNER TO %I',
+                           item.nspname, item.proname, item.identity_args, new_owner);
+        END IF;
+    END LOOP;
+
+    FOR item IN
+        SELECT oid
+        FROM pg_largeobject_metadata
+        WHERE lomowner = old_owner
+    LOOP
+        EXECUTE format('ALTER LARGE OBJECT %s OWNER TO %I', item.oid, new_owner);
+    END LOOP;
+END
+\\$restore_owner\\$;
+EOF
+
+echo "==> restoring transactionally and assigning application-object ownership to $DB_USER"
 if ! docker_db \
         psql --set=ON_ERROR_STOP=1 --single-transaction --username "$DB_MAINTENANCE_USER" \
              --dbname "$DB_NAME" < "$out_restore_sql"; then
     echo >&2
-    echo "error: restore or ownership transfer failed; PostgreSQL rolled back the transaction." >&2
+    echo "error: restore or application-object ownership transfer failed; PostgreSQL rolled back the transaction." >&2
     echo "       Do not start the application until the target database is inspected." >&2
     exit 1
 fi
