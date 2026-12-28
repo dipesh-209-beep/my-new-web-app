@@ -343,21 +343,11 @@ jobs:
           # little time on a large repo; this one is small.
           fetch-depth: 0
       - name: Scan the working tree and full history for secrets
+        # v3 has no action inputs; it fails the job on findings and uploads a
+        # SARIF artifact by default. Keep only the documented environment.
         uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0 (Node 24)
         env:
-          # Requires a GitHub token with security-events write on
-          # repositories where that is available. Without it gitleaks falls
-          # back to plain failure-on-findings, which is the behaviour we
-          # want by default: a finding fails the build either way.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          # Fail the job rather than only annotating, so a leaked key cannot
-          # be merged quietly.
-          fail-on-secrets-found: true
-          # Self-hosted or forked PRs get less token scope; scanning locally
-          # and reporting to the log is the correct behaviour there anyway.
-          report-format: sarif
-          report-path: gitleaks.sarif
       - name: Confirm the env files are not tracked
         run: |
           # Belt and braces: gitleaks looks for secret *patterns*, and a
