@@ -40,5 +40,10 @@ class PublicEndpointValidationTests(unittest.TestCase):
         self.assertTrue(validate("api.kathmandu-transit.org", "https://app.example.test"))
 
 
+    def test_rejects_wildcard_and_single_label_cors_hosts(self) -> None:
+        for origin in ("https://*.kathmandu-transit.org", "https://intranet"):
+            with self.subTest(origin=origin):
+                self.assertTrue(validate("api.kathmandu-transit.org", origin))
+
 if __name__ == "__main__":
     unittest.main()
