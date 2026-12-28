@@ -428,73 +428,97 @@ The frontend exposes a browser-based data-entry UI at `/admin` (reached by navig
 
 ## Deployment
 
-The Compose files are layered. `docker compose` loads
-`docker-compose.yml` plus the auto-loaded `docker-compose.override.yml`,
-so **any** `docker compose` command runs the development shape. Production
-must name its files explicitly.
+The Compose files are layered. Plain Docker Compose loads the development
+override automatically. Production and ACME bootstrap commands use explicit
+file lists and therefore never load docker-compose.override.yml.
 
 | File | Role |
 |---|---|
-| `docker-compose.yml` | Hardened baseline. Publishes only nginx; Postgres, Redis, the backend and both OSRM instances are reachable only on the internal network. Requires `POSTGRES_PASSWORD` and `REDIS_PASSWORD`; Redis runs with `--requirepass`. |
-| `docker-compose.override.yml` | Development only. Re-publishes the internal ports on `127.0.0.1` and adds the code bind mount and hot reload. |
-| `docker-compose.prod.yml` | Production only. Publishes 80 and 443, mounts certificates, and sets `ENVIRONMENT=production`. |
+| docker-compose.yml | Hardened base: only the proxy publishes a host port; database, Redis, backend and OSRM are private. |
+| docker-compose.override.yml | Development only: loopback ports, backend bind mount and hot reload. |
+| docker-compose.acme.yml | Temporary HTTP-only proxy for Let's Encrypt HTTP-01 issuance and renewal. |
+| docker-compose.prod.yml | Production TLS proxy and production backend settings. |
 
-```bash
-# once, on the host
-make env
-$EDITOR .env            # set PUBLIC_HOST and PUBLIC_CORS_ORIGINS
-make certs DOMAIN=ktm-bus.example.com
+### First production installation
 
-# every deploy
-make prod-check         # refuses to continue if the backend would not start
-make up-prod
-```
+Before issuing a certificate, create public DNS A/AAAA records for the API
+hostname pointing to the server and allow inbound TCP ports 80 and 443 through
+the host firewall and any cloud/network firewall. HTTP-01 validation must be
+able to reach port 80 from the public internet; local DNS resolution alone
+does not prove that external path works.
 
-`make prod-check` is the gate worth understanding. Beyond parsing the
-Compose files and checking the nginx configs, it runs the backend's own
-`validate_production_settings()` against the environment Compose actually
-resolves — so a wildcard CORS origin, a missing `TRUSTED_HOSTS`, a
-placeholder secret or a `TRUST_PROXY_HEADERS`/uvicorn mismatch is reported
-before the deploy, with the same message the container would have printed
-while crash-looping. `scripts/check_prod_env.py` also refuses to print the
-secrets it reads.
+    make env
+    $EDITOR .env            # set PUBLIC_HOST and PUBLIC_CORS_ORIGINS
+    make certs DOMAIN=api.example.com EMAIL=admin@example.com
+    make osrm               # downloads/verifies the Nepal PBF and builds driving + foot MLD data
+    make prod-bootstrap     # migrates and imports only if all six target tables are empty
+    make up-prod            # preflight, verified local backup, migrations, then starts production
 
-It fails if `deploy/certs/` is empty, because `make up-prod` would
-otherwise start and then fail to serve. Before DNS or certificates exist,
-run `make prod-check ALLOW_MISSING_CERTS=1` to validate everything else.
+The certs target starts the ACME-only Nginx configuration, serves challenges
+from deploy/certbot-webroot/, and asks Certbot to store its account, renewal
+configuration and certificate lineage under deploy/certbot/. It creates
+deploy/certbot/live/current as a symlink to the issued certificate lineage;
+production Nginx reads live/current/fullchain.pem and live/current/privkey.pem.
+Certbot updates the lineage symlinks when renewing. Private keys, renewal
+configuration and ACME challenge files are excluded from Git.
 
-Certificates are not committed (`deploy/certs/` is gitignored). Renewal is
-`make renew-certs DOMAIN=...`; for a real deployment, drive that from cron
-or systemd rather than by hand.
+prod-bootstrap is a one-time first-install operation. It does not truncate
+tables and fails closed if any of the six import target tables already
+contain data. It expects the committed data/processed CSVs, which are
+validated in CI. Do not run it as part of an ordinary application update.
 
-Database backups are `make backup` (a `pg_dump -Fc` archive, verified after
-writing) and `make restore-backup FILE=...`, which refuses to overwrite a
-non-empty database unless you also pass `FORCE_REPLACE=1`, and which takes a safety
-backup of the target first. Keep the dumps somewhere the host does not, and
-test a restore — an unverified backup is not a backup.
+### Subsequent production releases
+
+    make prod-check
+    make up-prod
+
+up-prod depends on prod-migrate. The preflight checks the resolved production
+Compose model, confirms only the proxy publishes ports 80/443, validates the
+certificate hostname and expiry, checks both OSRM MLD datasets, tests all
+Nginx configurations, builds the backend image, and executes the same
+validate_production_settings() function the application calls at startup.
+It runs that validator inside the image, so a host-side backend/venv is not
+required. Before applying migrations it waits for Postgres/Redis and takes a
+verified local pg_dump -Fc backup. Keep an off-host copy before releases that
+change schema or data.
+
+The preflight cannot prove that public DNS, router/NAT forwarding or cloud
+firewall rules are correct. Verify external reachability after deployment
+from a network outside the server's LAN.
+
+### TLS renewal
+
+Certbot's renewal configuration records the webroot path used for issuance.
+Run make renew-certs twice daily using cron or systemd on the production
+host. The target renews certificates that are due and reloads production
+Nginx. Example cron entry (replace the path):
+
+    17 3,15 * * * cd /path/to/my-new-web-app && make renew-certs
+
+### Database backup and restore
+
+make backup creates a timestamped custom-format archive and verifies that
+pg_restore --list can read it. make restore-backup FILE=... refuses to
+overwrite a non-empty database unless FORCE_REPLACE=1 is explicitly set,
+and takes a safety backup first. Keep backups off the database host and
+periodically restore one into a disposable database; archive-list validation
+alone does not prove a complete application restore.
 
 ### Frontend
 
-There is no `frontend` service in any compose file: the stack above serves
-the API only, and the Next.js UI is built and served separately (here or on a
-static host). It is its own origin, so its URL must also appear in the
-backend's `PUBLIC_CORS_ORIGINS`.
+There is no frontend service in Compose: the Next.js UI is built and served
+separately (on this host or a static host). Its origin must be included in
+PUBLIC_CORS_ORIGINS. The API base is inlined into the browser bundle at build
+time, so set it before building:
 
-The API origin is baked into the client bundle at build time — Next.js
-inlines `NEXT_PUBLIC_API_BASE_URL`, so it is **not** a runtime value and
-editing `.env` after `next build` changes nothing:
+    cd frontend
+    NEXT_PUBLIC_API_BASE_URL=https://api.example.com npm run build:production
+    npm run start
 
-```bash
-cd frontend
-NEXT_PUBLIC_API_BASE_URL=https://api.ktm-bus.example.com npm run build:production
-npm run start            # serves on :3000 by default
-```
-
-`build:production` runs `npm run check:api-base` first, which fails if the
-variable is unset (the bundle would fall back to `<page host>:8000`) or
-points at `localhost`; either would ship a frontend that only works when the
-API is directly reachable on port 8000. Plain `npm run build` skips that
-check and is what CI uses for a compile-only build.
+The production build check rejects an unset API base, loopback URLs and plain
+HTTP API origins. This prevents an HTTPS page from trying to call the API
+over HTTP, which modern browsers block as mixed content. Plain npm run build
+remains available for non-production compile checks.
 
 ## Known Limitations
 
