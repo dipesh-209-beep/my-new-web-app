@@ -24,16 +24,16 @@ DRY_RUN=0
 for arg in "$@"; do
     case "$arg" in
         --dry-run|-n) DRY_RUN=1 ;;
-        -h|--help) sed -n '2,25p' "$BASH_SOURCE[0]}"; exit 0 ;;
+        -h|--help) sed -n '2,25p' "${BASH_SOURCE[0]}"; exit 0 ;;
         --*) echo "error: unknown option '$arg'" >&2; exit 2 ;;
         *=*) export "$arg" ;;
         *)  echo "error: unexpected argument '$arg' (use KEY=value)" >&2; exit 2 ;;
     esac
 done
 
-DB_NAME="$DB_NAME:-ktm_bus_route_finder}"
-DB_USER="$DB_USER:-ktm_bus}"
-DB_CONTAINER="$DB_CONTAINER:-ktm_bus_db}"
+DB_NAME="${DB_NAME:-ktm_bus_route_finder}"
+DB_USER="${DB_USER:-ktm_bus}"
+DB_CONTAINER="${DB_CONTAINER:-ktm_bus_db}"
 
 # DB_NAME is used in SQL as a string literal and as a PostgreSQL database
 # identifier. Keep it deliberately simple rather than accepting arbitrary SQL.
@@ -42,7 +42,7 @@ if [[ ! "$DB_NAME" =~ ^[A-Za-z_][A-Za-z0-9_]{0,62}$ ]]; then
     exit 2
 fi
 
-if [[ -z "$FILE:-}" ]]; then
+if [[ -z "${FILE:-}" ]]; then
     echo "error: FILE is required, e.g. FILE=backups/ktm_bus_route_finder-20260927T120000Z.dump" >&2
     exit 2
 fi
@@ -51,8 +51,8 @@ if [[ ! -f "$FILE" || ! -r "$FILE" ]]; then
     exit 1
 fi
 
-REPO_ROOT="$(cd "$(dirname "$BASH_SOURCE[0]}")/.." && pwd)"
-ENV_FILE="$ENV_FILE:-$REPO_ROOT/.env}"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ENV_FILE="${ENV_FILE:-$REPO_ROOT/.env}"
 POSTGRES_PASSWORD="$(grep -E '^POSTGRES_PASSWORD=' "$ENV_FILE" 2>/dev/null | cut -d= -f2- || true)"
 if [[ -z "$POSTGRES_PASSWORD" ]]; then
     echo "error: POSTGRES_PASSWORD not found in $ENV_FILE -- run 'make backend-env'" >&2
@@ -87,9 +87,9 @@ if [[ ! "$rows" =~ ^[0-9]+$ ]]; then
 fi
 
 out="$(mktemp)"
-out_toc="$out}.toc"
-out_list="$out}.list"
-out_error="$out}.error"
+out_toc="${out}.toc"
+out_list="${out}.list"
+out_error="${out}.error"
 verify_db=""
 verify_db_created=0
 cleanup() {
@@ -128,7 +128,7 @@ if [[ "$DRY_RUN" == "1" ]]; then
     exit 0
 fi
 
-if [[ "$rows" != "0" && "$FORCE_REPLACE:-0}" != "1" ]]; then
+if [[ "$rows" != "0" && "${FORCE_REPLACE:-0}" != "1" ]]; then
     cat >&2 <<EOF
 
 error: '$DB_NAME' already has $rows public tables. Refusing to restore over it.
@@ -148,7 +148,7 @@ fi
 
 # Test the incoming archive, not only its TOC, in a newly-created database.
 # This generated name is valid and shorter than PostgreSQL's 63-byte limit.
-verify_db="$DB_NAME:0:25}_restore_verify_$(date -u +%H%M%S)_$$"
+verify_db="${DB_NAME:0:25}_restore_verify_$(date -u +%H%M%S)_$$"
 echo "==> test-restoring archive into temporary database $verify_db"
 if ! docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$DB_CONTAINER" \
         createdb --username "$DB_USER" "$verify_db"; then
