@@ -1,3 +1,5 @@
 nepal-latest.osm.pbf
 nepal-latest.osm.pbf.md5
 nepal-latest*.osrm*
+/osrm-data/*
+!/osrm-data/.gitkeep

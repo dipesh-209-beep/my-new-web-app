@@ -78,7 +78,7 @@ python3 -m scripts.seed_admin
 # /route-finder still works correctly -- it just returns
 # road_geometry: null on every leg, and the frontend falls back to
 # straight-line segments between stops.
-./scripts/prepare_osrm_data.sh   # one-time; idempotent; car + foot profiles
+./scripts/prepare_osrm_data.sh   # one-time; idempotent; writes MLD files to osrm-data/
 cd .. && docker compose up -d osrm osrm-foot && cd backend
 # Driving instance runs on http://localhost:5000, foot instance on
 # http://localhost:5001 (see OSRM_FOOT_BASE_URL in backend/.env or your

@@ -308,7 +308,7 @@ services:
     expose:
       - "5000"
     volumes:
-      - ./backend:/data:ro
+      - ./backend/osrm-data:/data:ro
     healthcheck:
       # The osrm image ships neither curl nor wget, but it does include
       # bash, so open the port with bash's /dev/tcp. osrm-routed starts
@@ -342,7 +342,7 @@ services:
     expose:
       - "5000"
     volumes:
-      - ./backend:/data:ro
+      - ./backend/osrm-data:/data:ro
     healthcheck:
       test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/5000' || exit 1"]
       interval: 30s

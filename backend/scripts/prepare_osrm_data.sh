@@ -12,6 +12,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BACKEND_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+OSRM_DATA_DIR="$BACKEND_DIR/osrm-data"
+mkdir -p "$OSRM_DATA_DIR"
 cd "$BACKEND_DIR"
 
 FORCE=0
@@ -33,7 +35,7 @@ OSRM_IMAGE="osrm/osrm-backend@sha256:af5d4a83fb90086a43b1ae2ca22872e6768766ad5fc
 BUILD_DIR=""
 run_osrm() {
   docker run --rm -t \
-    -v "$BACKEND_DIR:/source:ro" \
+    -v "$BACKEND_DIR/$PBF:/tmp/$PBF:ro" \
     -v "$BUILD_DIR:/data" \
     "$OSRM_IMAGE" "$@"
 }
@@ -66,16 +68,16 @@ prepare_profile() {
   local profile="$3"
   local label="$4"
   local staged_output="$BUILD_DIR/$output"
-  local source_marker="$BACKEND_DIR/$output.source-md5"
+  local source_marker="$OSRM_DATA_DIR/$output.source-md5"
 
-  if [[ "$FORCE" -eq 0 ]] && mld_complete "$BACKEND_DIR/$output" &&
+  if [[ "$FORCE" -eq 0 ]] && mld_complete "$OSRM_DATA_DIR/$output" &&
       [[ -s "$source_marker" ]] && [[ "$(cat "$source_marker")" == "$PBF_DIGEST" ]]; then
     echo "-- $label MLD data matches this PBF snapshot, skipping"
     return
   fi
 
   echo "-- building $label profile in a temporary directory"
-  run_osrm osrm-extract -p "$profile" "/source/$PBF" --output "/data/$output_base"
+  run_osrm osrm-extract -p "$profile" "/tmp/$PBF" --output "/data/$output_base"
   run_osrm osrm-partition "/data/$output"
   run_osrm osrm-customize "/data/$output"
 
@@ -107,7 +109,7 @@ PBF_DIGEST="$(md5sum "$PBF" | awk '{print $1}')"
 
 # Build in a same-filesystem staging directory; do not remove the working data
 # until both profiles have been fully generated and checked.
-BUILD_DIR="$(mktemp -d "$BACKEND_DIR/.osrm-build.XXXXXX")"
+BUILD_DIR="$(mktemp -d "$OSRM_DATA_DIR/.osrm-build.XXXXXX")"
 REBUILT_BASES=()
 KEEP_BUILD_DIR=0
 cleanup_build() {
@@ -127,7 +129,7 @@ if [[ "${#REBUILT_BASES[@]}" -gt 0 ]]; then
   mkdir -p "$BACKUP_DIR"
   backup_ok=1
   for base in "${REBUILT_BASES[@]}"; do
-    for existing in "$BACKEND_DIR/$base" "$BACKEND_DIR/$base".*; do
+    for existing in "$OSRM_DATA_DIR/$base" "$OSRM_DATA_DIR/$base".*; do
       [[ -e "$existing" ]] || continue
       if ! mv "$existing" "$BACKUP_DIR/"; then backup_ok=0; break; fi
     done
@@ -137,7 +139,7 @@ if [[ "${#REBUILT_BASES[@]}" -gt 0 ]]; then
     restore_ok=1
     for previous in "$BACKUP_DIR"/*; do
       [[ -e "$previous" ]] || continue
-      mv "$previous" "$BACKEND_DIR/" || restore_ok=0
+      mv "$previous" "$OSRM_DATA_DIR/" || restore_ok=0
     done
     if [[ "$restore_ok" -ne 1 ]]; then
       KEEP_BUILD_DIR=1
@@ -151,32 +153,32 @@ if [[ "${#REBUILT_BASES[@]}" -gt 0 ]]; then
   for base in "${REBUILT_BASES[@]}"; do
     for generated in "$BUILD_DIR/$base" "$BUILD_DIR/$base".*; do
       [[ -e "$generated" ]] || continue
-      if ! mv "$generated" "$BACKEND_DIR/"; then install_ok=0; break; fi
+      if ! mv "$generated" "$OSRM_DATA_DIR/"; then install_ok=0; break; fi
     done
     [[ "$install_ok" -eq 1 ]] || break
-    if ! printf '%s\n' "$PBF_DIGEST" > "$BACKEND_DIR/$base.source-md5.tmp"; then
+    if ! printf '%s\n' "$PBF_DIGEST" > "$OSRM_DATA_DIR/$base.source-md5.tmp"; then
       install_ok=0
       break
     fi
-    if ! mv "$BACKEND_DIR/$base.source-md5.tmp" "$BACKEND_DIR/$base.source-md5"; then
+    if ! mv "$OSRM_DATA_DIR/$base.source-md5.tmp" "$OSRM_DATA_DIR/$base.source-md5"; then
       install_ok=0
       break
     fi
   done
   for base in "${REBUILT_BASES[@]}"; do
-    mld_complete "$BACKEND_DIR/$base" || install_ok=0
-    [[ "$(cat "$BACKEND_DIR/$base.source-md5" 2>/dev/null || true)" == "$PBF_DIGEST" ]] || install_ok=0
+    mld_complete "$OSRM_DATA_DIR/$base" || install_ok=0
+    [[ "$(cat "$OSRM_DATA_DIR/$base.source-md5" 2>/dev/null || true)" == "$PBF_DIGEST" ]] || install_ok=0
   done
 
   if [[ "$install_ok" -ne 1 ]]; then
     echo "error: publishing new OSRM data failed; restoring the previous files" >&2
     for base in "${REBUILT_BASES[@]}"; do
-      rm -f "$BACKEND_DIR/$base" "$BACKEND_DIR/$base".*
+      rm -f "$OSRM_DATA_DIR/$base" "$OSRM_DATA_DIR/$base".*
     done
     restore_ok=1
     for previous in "$BACKUP_DIR"/*; do
       [[ -e "$previous" ]] || continue
-      mv "$previous" "$BACKEND_DIR/" || restore_ok=0
+      mv "$previous" "$OSRM_DATA_DIR/" || restore_ok=0
     done
     if [[ "$restore_ok" -ne 1 ]]; then
       KEEP_BUILD_DIR=1
@@ -194,11 +196,11 @@ if [[ "${#REBUILT_BASES[@]}" -gt 0 ]]; then
       echo "error: OSRM containers failed to load the new data; restoring the previous data files" >&2
       rollback_ok=1
       for base in "${REBUILT_BASES[@]}"; do
-        rm -f "$BACKEND_DIR/$base" "$BACKEND_DIR/$base".*
+        rm -f "$OSRM_DATA_DIR/$base" "$OSRM_DATA_DIR/$base".*
       done
       for previous in "$BACKUP_DIR"/*; do
         [[ -e "$previous" ]] || continue
-        mv "$previous" "$BACKEND_DIR/" || rollback_ok=0
+        mv "$previous" "$OSRM_DATA_DIR/" || rollback_ok=0
       done
       if [[ "$rollback_ok" -ne 1 ]]; then
         KEEP_BUILD_DIR=1
@@ -216,7 +218,7 @@ if [[ "${#REBUILT_BASES[@]}" -gt 0 ]]; then
 fi
 
 echo "== done =="
-echo "car:  $BACKEND_DIR/$CAR_OSRM"
-echo "foot: $BACKEND_DIR/$FOOT_OSRM"
+echo "car:  $OSRM_DATA_DIR/$CAR_OSRM"
+echo "foot: $OSRM_DATA_DIR/$FOOT_OSRM"
 echo "Both profiles are fingerprinted against the verified source PBF."
 echo "Next: make up-prod (production) or docker compose up -d osrm osrm-foot (development)"

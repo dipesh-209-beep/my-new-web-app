@@ -179,7 +179,7 @@ jobs:
         run: |
           docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
           docker compose -f docker-compose.yml -f docker-compose.acme.yml config --quiet
-          docker compose -f docker-compose.yml -f docker-compose.prod.yml config --format json | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]; ports=sorted(int(p["published"]) for p in s["proxy"].get("ports", [])); assert ports == [80,443], ports; assert all(not v.get("ports") for n,v in s.items() if n != "proxy")'
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml config --format json | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]; ports=sorted(int(p["published"]) for p in s["proxy"].get("ports", [])); assert ports == [80,443], ports; assert all(not v.get("ports") for n,v in s.items() if n != "proxy"); assert all(len(s[n].get("volumes", []))==1 and s[n]["volumes"][0].get("target")=="/data" and s[n]["volumes"][0].get("source","").endswith("/backend/osrm-data") and s[n]["volumes"][0].get("read_only") for n in ("osrm","osrm-foot"))'
           docker compose -f docker-compose.yml -f docker-compose.acme.yml config --format json | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]; ports=sorted(int(p["published"]) for p in s["proxy"].get("ports", [])); assert ports == [80], ports; assert all(not v.get("ports") for n,v in s.items() if n != "proxy")'
       - name: Validate production hostname and CORS checks
         run: python3 scripts/test_check_public_endpoints.py
@@ -195,6 +195,10 @@ jobs:
           bash -n /tmp/certs.commands
           grep -q 'deploy/certbot-lib:/var/lib/letsencrypt' Makefile
           grep -q 'deploy/certbot-log:/var/log/letsencrypt' Makefile
+          test -f backend/osrm-data/.gitkeep
+          grep -q -- '-v "$BACKEND_DIR/$PBF:/tmp/$PBF:ro"' backend/scripts/prepare_osrm_data.sh
+          ! grep -q -- '-v "$BACKEND_DIR:/source:ro"' backend/scripts/prepare_osrm_data.sh
+          ! grep -q -- '- ./backend:/data:ro' docker-compose.yml
           make nginx-check
 
   # ---------------------------------------------------------------------

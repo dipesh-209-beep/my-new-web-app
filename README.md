@@ -170,7 +170,11 @@ Both are optional. If a leg's OSRM call fails or the service is unreachable, `/r
 Each needs a one-time `.osrm` data extract built from a Nepal OSM export
 first (driving and foot use separate extracts, since one `osrm-routed`
 process only serves the profile it was extracted with): `make osrm`
-(repo root) does this idempotently for both profiles — see
+(repo root) does this idempotently for both profiles. The verified Nepal PBF
+stays in `backend/`; generated extracts and source fingerprints live in
+`backend/osrm-data/`. The preprocessor receives only the PBF file, while
+router containers mount only the data directory, never the backend source
+or `backend/.env`. See
 `backend/scripts/prepare_osrm_data.sh` and `backend/README.md` for the
 manual `osrm-extract` / `osrm-partition` / `osrm-customize` equivalent if
 you're not using `make`. Then `make osrm-up`, or
@@ -500,6 +504,11 @@ executes the same validate_production_settings() function the application
 calls at startup. It runs that validator inside the image, so a host-side
 backend/venv is not required. Local DNS resolution is checked, but it does
 not prove public routing or inbound reachability.
+
+Before the next release on a host with existing OSRM files in `backend/`, run
+`make osrm` once to generate the new isolated `backend/osrm-data/` directory
+before `make prod-check`. The updated router containers no longer read extracts
+from the backend source root.
 
 Before schema changes, the release waits for Postgres/Redis, records
 whether both the proxy and API were running, stops the public proxy and API

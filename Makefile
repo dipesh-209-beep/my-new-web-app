@@ -302,12 +302,12 @@ prod-check: backend-env-check
 	@cd backend && md5sum --check nepal-latest.osm.pbf.md5
 	@set -euo pipefail; digest=$$(md5sum backend/nepal-latest.osm.pbf | awk '{print $$1}'); \
 	for base in nepal-latest.osrm nepal-latest-foot.osrm; do \
-	  marker="backend/$$base.source-md5"; \
+	  marker="backend/osrm-data/$$base.source-md5"; \
 	  test -s "$$marker" || { echo "missing OSRM source fingerprint: $$marker; run make osrm" >&2; exit 1; }; \
 	  recorded=$$(cat "$$marker"); \
 	  [ "$$recorded" = "$$digest" ] || { echo "OSRM data $$base does not match the current PBF; run make osrm" >&2; exit 1; }; \
 	done
-	@for base in backend/nepal-latest.osrm backend/nepal-latest-foot.osrm; do \
+	@for base in backend/osrm-data/nepal-latest.osrm backend/osrm-data/nepal-latest-foot.osrm; do \
 	  for suffix in "" ".properties" ".partition" ".cells" ".mldgr"; do \
 	    test -s "$$base$$suffix" || { echo "missing OSRM artefact: $$base$$suffix; run make osrm" >&2; exit 1; }; \
 	  done; \
