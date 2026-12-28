@@ -547,9 +547,13 @@ pruning older backups. The script uses a restrictive umask and preserves the
 previous good backups if verification fails. The scratch restore requires
 extra free space in the Postgres data volume. `make restore-backup FILE=...`
 refuses to overwrite a non-empty database unless `FORCE_REPLACE=1` is
-explicitly set, and takes a safety backup first. Keep backups off the database
-host and periodically restore one into an isolated environment, then validate
-application-level behavior.
+explicitly set, and takes a safety backup first. Before changing the target,
+it validates the archive TOC and performs a full restore in a separate
+temporary database. The final target restore runs in one transaction, so a
+restore error rolls back instead of leaving a partial replacement. The
+verification database still requires additional free database storage. Keep
+backups off the database host and periodically restore one into an isolated
+environment, then validate application-level behavior.
 
 ### Frontend
 
