@@ -16,6 +16,7 @@ jobs:
           POSTGRES_USER: ktm_bus
           POSTGRES_PASSWORD: ktm_bus_dev
           POSTGRES_DB: ktm_bus_route_finder
+          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
         ports:
           - 5432:5432
         options: >-
