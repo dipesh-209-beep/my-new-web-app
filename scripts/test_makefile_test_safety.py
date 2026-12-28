@@ -40,7 +40,7 @@ def main() -> int:
     recipe = target_recipe(MAKEFILE.read_text(encoding="utf-8"), "test-backend")
 
     forbidden_sql = re.compile(
-        r"\\b(?:ALTER|CREATE|DROP)\\s+(?:ROLE|USER)\\b|\\bSUPERUSER\\b",
+        r"\b(?:ALTER|CREATE|DROP)\s+(?:ROLE|USER)\b|\bSUPERUSER\b",
         re.IGNORECASE,
     )
     match = forbidden_sql.search(recipe)
