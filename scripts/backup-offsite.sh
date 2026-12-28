@@ -90,7 +90,7 @@ echo "==> uploading immutable off-host copy"
 rclone copyto --immutable --retries 5 --low-level-retries 10 "$encrypted" "$destination"
 
 echo "==> downloading and verifying the remote copy"
-rclone check --download --one-way "$encrypted" "$destination"
+rclone check --download --one-way "$tmp_dir" "$BACKUP_REMOTE"
 
 echo "==> off-host backup encrypted and verified: $destination"
 echo "Local source retained: $FILE"
