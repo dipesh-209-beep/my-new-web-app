@@ -73,7 +73,7 @@ services:
     container_name: ktm_bus_db
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ktm_bus
+      POSTGRES_USER: ktm_bus_maintenance
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required - run `make backend-env`}
       POSTGRES_DB: ktm_bus_route_finder
       # Belt and braces against a stray connection that tries to create
