@@ -482,6 +482,19 @@ Do not run it as part of an ordinary application update. Run seed-admin-prod
 once afterwards to create the first production admin account; this target
 uses the production Compose files and never loads the development override.
 
+The production Postgres service also mounts
+`deploy/postgres-init/99-harden-ktm-bus.sql` into the official image's
+first-initialization directory. On a fresh database volume, this runs after
+the PostGIS image initialization and removes superuser, role-creation,
+replication and row-security-bypass privileges from the `ktm_bus`
+application login. The role retains `CREATEDB` only because verified
+backup/restore creates temporary databases for full restore checks. For an
+existing database volume, `prod-migrate` stops the API and proxy, inspects
+the role, applies the same restriction if it is still a superuser, and
+re-reads the privilege flags before taking a backup or applying migrations.
+An unexpected role state fails closed. CI tests migrations and data import
+with this restricted role.
+
 ### Subsequent production releases
 
     make prod-check
