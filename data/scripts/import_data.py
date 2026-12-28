@@ -165,10 +165,16 @@ def main() -> None:
     parser.add_argument(
         "--truncate", action="store_true",
         help="TRUNCATE ... RESTART IDENTITY CASCADE the 6 tables before importing "
-             "(dev convenience for re-running against a non-empty DB; off by default "
-             "since the existing .sql workflow assumes an empty DB too).",
+             "(dev convenience for re-running against a non-empty DB; off by default).",
+    )
+    parser.add_argument(
+        "--only-if-empty", action="store_true",
+        help="refuse to import unless all six target tables are empty; for first-time "
+             "production provisioning, never combined with --truncate.",
     )
     args = parser.parse_args()
+    if args.only_if_empty and args.truncate:
+        parser.error("--only-if-empty cannot be combined with --truncate")
 
     processed_dir = Path(args.processed_dir)
     missing = [name for _, _, name in TABLES if not (processed_dir / name).exists()]
@@ -181,6 +187,19 @@ def main() -> None:
     try:
         with conn:
             with conn.cursor() as cur:
+                if args.only_if_empty:
+                    non_empty = []
+                    for table, _, _ in TABLES:
+                        cur.execute(f"SELECT EXISTS (SELECT 1 FROM {table} LIMIT 1)")
+                        if cur.fetchone()[0]:
+                            non_empty.append(table)
+                    if non_empty:
+                        sys.exit(
+                            "Refusing initial-data import because these target tables "
+                            "already contain rows: " + ", ".join(non_empty) + ". "
+                            "No rows were changed; inspect the database before proceeding."
+                        )
+
                 if args.truncate:
                     # Reverse dependency order so FKs don't block the truncate.
                     for table, _, _ in reversed(TABLES):
