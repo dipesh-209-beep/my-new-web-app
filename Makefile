@@ -70,10 +70,9 @@ setup: env data validate db-up migrate import osrm osrm-up
 env backend-env:
 	python3 $(SCRIPTS)/gen_backend_env.py
 
-## Fail if either .env is missing a usable secret. Separate from `env` so it
-## can be a CI step and a pre-deploy check.
+## Read-only check for already-provisioned .env files. Run `make env`
+## explicitly to create/synchronize them; a preflight must never mutate secrets.
 backend-env-check:
-	@python3 $(SCRIPTS)/gen_backend_env.py >/dev/null
 	@python3 $(SCRIPTS)/check_env.py
 
 ## Clean + validate the raw CSVs into data/processed/.
@@ -270,7 +269,7 @@ nginx-check:
 	    -v "$$PWD/deploy/proxy_params.conf:/etc/nginx/proxy_params.conf:ro" \
 	    -v "$$tmp/letsencrypt:/etc/letsencrypt:ro" \
 	    -v "$$tmp/webroot:/var/www/certbot:ro" \
-	    nginx:1.27-alpine nginx -t 2>&1 | grep -q "test is successful" \
+	    nginx:1.31.11-alpine nginx -t 2>&1 | grep -q "test is successful" \
 	    && echo ok || { echo FAILED; exit 1; }; \
 	done
 
@@ -284,21 +283,36 @@ prod-check: backend-env-check
 	@$(ACME_COMPOSE) config --quiet && echo "    ACME bootstrap Compose model ok"
 	@echo "==> public hostname and CORS origins"
 	@set -euo pipefail; set -a; . ./.env; set +a; \
-	python3 scripts/check_public_endpoints.py "$$PUBLIC_HOST" "$$PUBLIC_CORS_ORIGINS"
-	@getent ahosts "$$(grep -E '^PUBLIC_HOST=' .env | cut -d= -f2-)" >/dev/null || { echo "PUBLIC_HOST does not resolve in the host DNS resolver; configure public A/AAAA records" >&2; exit 1; }
+	python3 scripts/check_public_endpoints.py --require-public-dns "$$PUBLIC_HOST" "$$PUBLIC_CORS_ORIGINS"
 	@echo "==> certificate files and hostname"
 	@test -s deploy/certbot/live/current/fullchain.pem || { echo "missing Certbot live/current/fullchain.pem; run make certs DOMAIN=... EMAIL=..." >&2; exit 1; }
 	@test -s deploy/certbot/live/current/privkey.pem || { echo "missing Certbot live/current/privkey.pem; run make certs DOMAIN=... EMAIL=..." >&2; exit 1; }
 	@set -a; . ./.env; set +a; \
 	openssl x509 -in deploy/certbot/live/current/fullchain.pem -noout -checkhost "$$PUBLIC_HOST" && \
-	openssl x509 -in deploy/certbot/live/current/fullchain.pem -noout -checkend 86400
-	@echo "==> OSRM MLD data for driving and foot routers"
+	openssl x509 -in deploy/certbot/live/current/fullchain.pem -noout -checkend 2592000
+	@echo "==> nginx TLS config with the installed certificate and private key"
+	@docker run --rm --add-host backend:127.0.0.1 \
+	  -v "$$PWD/deploy/nginx.https.conf:/etc/nginx/nginx.conf:ro" \
+	  -v "$$PWD/deploy/proxy_params.conf:/etc/nginx/proxy_params.conf:ro" \
+	  -v "$$PWD/deploy/certbot:/etc/letsencrypt:ro" \
+	  -v "$$PWD/deploy/certbot-webroot:/var/www/certbot:ro" \
+	  nginx:1.31.11-alpine nginx -t
+	@echo "==> OSRM MLD data and source snapshot fingerprints"
+	@test -s backend/nepal-latest.osm.pbf && test -s backend/nepal-latest.osm.pbf.md5 || { echo "missing verified Nepal PBF or checksum; run make osrm" >&2; exit 1; }
+	@cd backend && md5sum --check nepal-latest.osm.pbf.md5
+	@set -euo pipefail; digest=$$(md5sum backend/nepal-latest.osm.pbf | awk '{print $$1}'); \
+	for base in nepal-latest.osrm nepal-latest-foot.osrm; do \
+	  marker="backend/$$base.source-md5"; \
+	  test -s "$$marker" || { echo "missing OSRM source fingerprint: $$marker; run make osrm" >&2; exit 1; }; \
+	  recorded=$$(cat "$$marker"); \
+	  [ "$$recorded" = "$$digest" ] || { echo "OSRM data $$base does not match the current PBF; run make osrm" >&2; exit 1; }; \
+	done
 	@for base in backend/nepal-latest.osrm backend/nepal-latest-foot.osrm; do \
 	  for suffix in "" ".properties" ".partition" ".cells" ".mldgr"; do \
 	    test -s "$$base$$suffix" || { echo "missing OSRM artefact: $$base$$suffix; run make osrm" >&2; exit 1; }; \
 	  done; \
 	done
-	@echo "    driving and foot MLD artefacts present"
+	@echo "    driving and foot MLD artefacts match the verified source PBF"
 	@echo "==> nginx syntax"
 	@$(MAKE) --no-print-directory nginx-check
 	@echo "==> build backend and run the app production validator in its image"
@@ -307,11 +321,26 @@ prod-check: backend-env-check
 	@echo
 	@echo "prod-check passed. This is a configuration preflight, not a public reachability test."
 
-## Apply database migrations for a production release. A verified local backup
-## is taken immediately before schema changes; retain a separate off-host copy.
+## Apply production migrations during a deliberate maintenance window. A local
+## backup is verified by a real scratch restore immediately before schema changes.
 prod-migrate: prod-check
 	$(PROD_COMPOSE) up -d --wait db redis
-	$(MAKE) backup
+	@set -euo pipefail; \
+	was_proxy=0; was_backend=0; \
+	if [ -n "$$($(PROD_COMPOSE) ps --status running -q proxy)" ]; then was_proxy=1; fi; \
+	if [ -n "$$($(PROD_COMPOSE) ps --status running -q backend)" ]; then was_backend=1; fi; \
+	echo "==> stopping public ingress and API workers for the migration maintenance window"; \
+	$(PROD_COMPOSE) stop proxy backend; \
+	if ! $(MAKE) backup; then \
+	  echo "Backup verification failed; no migration was applied." >&2; \
+	  if [ "$$was_proxy" = 1 ] && [ "$$was_backend" = 1 ]; then \
+	    echo "Restarting the previously running API/proxy stack." >&2; \
+	    $(PROD_COMPOSE) up -d proxy backend; \
+	  else \
+	    echo "No complete API/proxy stack was running before the maintenance window; leaving services stopped." >&2; \
+	  fi; \
+	  exit 1; \
+	fi; \
 	$(PROD_COMPOSE) run --rm --no-deps backend alembic upgrade head
 
 ## First install only: import the committed processed dataset into an empty DB.
@@ -327,6 +356,7 @@ prod-bootstrap: prod-migrate
 ## Create the first production admin account without loading the development overlay.
 ## Run once after prod-bootstrap; the script prompts for username and password.
 seed-admin-prod:
+	$(PROD_COMPOSE) up -d --wait db redis
 	$(PROD_COMPOSE) run --rm --no-deps backend python3 -m scripts.seed_admin
 
 ## Production release. The development override is excluded by the explicit
@@ -339,40 +369,57 @@ down-prod:
 
 ## Obtain a Let's Encrypt certificate with an HTTP-only bootstrap proxy.
 ## Public DNS must point to this host and inbound TCP/80 must reach it.
-##   make certs DOMAIN=api.example.com EMAIL=admin@example.com
+##   make certs DOMAIN=api.your-real-domain.com EMAIL=admin@your-real-domain.com
 certs: backend-env-check
 	@set -euo pipefail; \
 	domain='$(DOMAIN)'; email='$(EMAIL)'; \
 	[ -n "$$domain" ] || { echo "usage: make certs DOMAIN=<PUBLIC_HOST> EMAIL=<address>" >&2; exit 2; }; \
 	[ -n "$$email" ] || { echo "EMAIL is required for certificate expiry notices" >&2; exit 2; }; \
 	set -a; . ./.env; set +a; \
-	[ "$domain" = "$PUBLIC_HOST" ] || { echo "DOMAIN ($domain) must equal PUBLIC_HOST ($PUBLIC_HOST) in .env" >&2; exit 1; }; \
-	[ ! -e deploy/certbot/live/current/fullchain.pem ] || { echo "A certificate already exists; use make renew-certs instead of switching the live proxy to ACME bootstrap mode." >&2; exit 1; }; \
-	getent ahosts "$domain" >/dev/null || { echo "DNS lookup failed for $domain; configure its public A/AAAA records first" >&2; exit 1; }; \
-	mkdir -p deploy/certbot deploy/certbot-webroot; \
+	[ "$$domain" = "$$PUBLIC_HOST" ] || { echo "DOMAIN ($$domain) must equal PUBLIC_HOST ($$PUBLIC_HOST) in .env" >&2; exit 1; }; \
+	python3 scripts/check_public_endpoints.py --require-public-dns "$$PUBLIC_HOST" "$$PUBLIC_CORS_ORIGINS"; \
+	mkdir -p deploy/certbot/live deploy/certbot/archive deploy/certbot/renewal; \
+	if [ -e deploy/certbot/live/current ] || [ -L deploy/certbot/live/current ]; then \
+	  echo "A current certificate path already exists; use make renew-certs instead of switching to ACME bootstrap mode." >&2; exit 1; \
+	fi; \
+	if find deploy/certbot/live -mindepth 1 -maxdepth 1 \( -type d -o -type l \) ! -name current -print -quit | grep -q . || \
+	   find deploy/certbot/archive -mindepth 1 -maxdepth 1 -type d -print -quit | grep -q . || \
+	   find deploy/certbot/renewal -mindepth 1 -maxdepth 1 -type f -name '*.conf' -print -quit | grep -q .; then \
+	  echo "Existing Certbot certificate lineage/state found; refusing to create a new lineage or replace a live proxy." >&2; exit 1; \
+	fi; \
+	proxy_id="$$($(PROD_COMPOSE) ps --status running -q proxy || true)"; \
+	if [ -n "$$proxy_id" ]; then \
+	  proxy_conf="$$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/etc/nginx/nginx.conf"}}{{.Source}}{{end}}{{end}}' "$$proxy_id")"; \
+	  case "$$proxy_conf" in */deploy/nginx.acme.conf) ;; *) \
+	    echo "A proxy is already running with a non-ACME configuration ($$proxy_conf); refusing to replace it." >&2; exit 1 ;; \
+	  esac; \
+	fi; \
+	mkdir -p deploy/certbot-webroot deploy/certbot-lib deploy/certbot-log; \
 	echo "Starting HTTP-only ACME proxy. Ensure public inbound TCP/80 reaches this host."; \
 	$(ACME_COMPOSE) up -d --no-deps proxy; \
 	docker run --rm \
 	  -v "$(PWD)/deploy/certbot:/etc/letsencrypt" \
+	  -v "$(PWD)/deploy/certbot-lib:/var/lib/letsencrypt" \
+	  -v "$(PWD)/deploy/certbot-log:/var/log/letsencrypt" \
 	  -v "$(PWD)/deploy/certbot-webroot:/var/www/certbot" \
-	  certbot/certbot certonly --webroot -w /var/www/certbot \
+	  certbot/certbot:v5.12.1@sha256:413b8d8eecba42541b89c2e0fa9bcc858ac110447371a7f4fd79b789283344dc certonly --webroot -w /var/www/certbot \
 	    --cert-name "$$domain" -d "$$domain" --email "$$email" \
 	    --agree-tos --no-eff-email --non-interactive; \
 	test -s "deploy/certbot/live/$$domain/fullchain.pem"; \
 	test -s "deploy/certbot/live/$$domain/privkey.pem"; \
-	if [ -e deploy/certbot/live/current ] && [ ! -L deploy/certbot/live/current ]; then \
-	  echo "deploy/certbot/live/current exists and is not a symlink; refusing to replace it" >&2; exit 1; \
-	fi; \
-	ln -sfn "$$domain" deploy/certbot/live/current; \
+	ln -s "$$domain" deploy/certbot/live/current; \
 	echo "Certificate issued. Run make prod-check and make up-prod to activate HTTPS."
 
 ## Schedule this target twice daily with cron or systemd on the production host.
-## Certbot reuses the saved webroot path and Nginx is reloaded after renewal.
+## Certbot reuses the saved webroot config and Nginx is reloaded after renewal.
 renew-certs:
+	@mkdir -p deploy/certbot-lib deploy/certbot-log
 	docker run --rm \
 	  -v "$(PWD)/deploy/certbot:/etc/letsencrypt" \
+	  -v "$(PWD)/deploy/certbot-lib:/var/lib/letsencrypt" \
+	  -v "$(PWD)/deploy/certbot-log:/var/log/letsencrypt" \
 	  -v "$(PWD)/deploy/certbot-webroot:/var/www/certbot" \
-	  certbot/certbot renew --quiet
+	  certbot/certbot:v5.12.1@sha256:413b8d8eecba42541b89c2e0fa9bcc858ac110447371a7f4fd79b789283344dc renew --quiet
 	$(PROD_COMPOSE) exec -T proxy nginx -s reload
 
 ## ---------------------------------------------------------------------------
@@ -380,8 +427,8 @@ renew-certs:
 ## ---------------------------------------------------------------------------
 
 ## Verified, restorable, timestamped dump into backups/ (gitignored).
-## Copies off this machine -- a backup on the same disk as the database is
-## not a backup.
+## The script also restores to a temporary database, so allow free database
+## storage for a second copy and keep a separate off-host backup.
 backup:
 	$(SCRIPTS)/backup.sh
 

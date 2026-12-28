@@ -232,8 +232,15 @@ def main() -> None:
                     if count != 0:
                         failed = True
                     print(f"  {label}: {count}{flag}")
-        if failed:
-            sys.exit("\nImport completed but sanity checks found issues -- see above.")
+
+                # Raise inside the connection context: psycopg2 commits on a
+                # normal context exit, so detecting failure after the block
+                # would permanently commit an invalid imported dataset.
+                if failed:
+                    raise RuntimeError(
+                        "Import validation failed; the transaction was rolled back. "
+                        "Inspect the non-zero sanity checks above before retrying."
+                    )
         print("\nImport complete.")
     except Exception:
         conn.rollback()

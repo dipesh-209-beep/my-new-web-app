@@ -249,7 +249,7 @@ services:
   # The only service with a published port. Single ingress point for the
   # whole stack; see deploy/nginx.conf.
   proxy:
-    image: nginx:1.27-alpine
+    image: nginx:1.31.11-alpine
     container_name: ktm_bus_proxy
     restart: unless-stopped
     depends_on:

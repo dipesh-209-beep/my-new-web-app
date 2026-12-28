@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Validate production hostname and CORS-origin inputs without third-party deps."""
+"""Validate production hostname, CORS origins and optional public DNS answers."""
 from __future__ import annotations
 
 import argparse
 import ipaddress
 import re
+import socket
 from urllib.parse import urlsplit
 
 
@@ -81,28 +82,78 @@ def validate(public_host: str, raw_origins: str) -> list[str]:
             ):
                 errors.append(f"Production CORS origin uses a reserved hostname: {origin!r}")
                 continue
-        elif (
-            address.is_private
-            or address.is_loopback
-            or address.is_link_local
-            or address.is_unspecified
-        ):
-            errors.append(f"Production CORS origin must not use a private or loopback IP: {origin!r}")
+        elif not address.is_global:
+            errors.append(f"Production CORS origin must not use a non-public IP address: {origin!r}")
             continue
+    return errors
+
+
+def validate_public_dns(public_host: str, raw_origins: str) -> list[str]:
+    """Require configured DNS names to resolve only to globally routable IPs.
+
+    This rejects split-horizon/private DNS answers and stale host-file mappings.
+    It does not prove that the addresses route to this machine or accept traffic.
+    """
+    hostnames = {public_host.strip().lower()}
+    for origin in raw_origins.split(","):
+        try:
+            hostname = urlsplit(origin.strip()).hostname
+        except ValueError:
+            hostname = None
+        if not hostname:
+            continue
+        hostname = hostname.lower()
+        try:
+            ipaddress.ip_address(hostname)
+        except ValueError:
+            hostnames.add(hostname)
+
+    errors: list[str] = []
+    for hostname in sorted(name for name in hostnames if name):
+        try:
+            answers = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            errors.append(f"DNS lookup failed for {hostname!r} using the host resolver: {exc}")
+            continue
+        addresses = {
+            answer[4][0].split("%", 1)[0]
+            for answer in answers
+            if len(answer) > 4 and answer[4]
+        }
+        if not addresses:
+            errors.append(f"DNS lookup for {hostname!r} returned no usable addresses")
+            continue
+        for value in sorted(addresses):
+            try:
+                address = ipaddress.ip_address(value)
+            except ValueError:
+                errors.append(f"DNS lookup for {hostname!r} returned an invalid address: {value!r}")
+                continue
+            if not address.is_global:
+                errors.append(
+                    f"DNS name {hostname!r} resolves to non-public address {value}; "
+                    "use globally routable A/AAAA records"
+                )
     return errors
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--require-public-dns", action="store_true",
+                        help="also resolve PUBLIC_HOST and DNS-based CORS origins, rejecting non-global answers")
     parser.add_argument("public_host")
     parser.add_argument("cors_origins")
     args = parser.parse_args()
     errors = validate(args.public_host, args.cors_origins)
+    if args.require_public_dns and not errors:
+        errors.extend(validate_public_dns(args.public_host, args.cors_origins))
     if errors:
         for error in errors:
             print(f"ERROR: {error}")
         return 1
-    print("hostname and HTTPS CORS origins look structurally valid")
+    print("hostname and HTTPS CORS origins look valid")
+    if args.require_public_dns:
+        print("all configured DNS names resolve only to globally routable addresses")
     return 0
 
 

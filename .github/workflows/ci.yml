@@ -61,8 +61,8 @@ jobs:
       # the cache tests line up against a real authenticated connection.
       REDIS_URL: redis://:ci-test-redis-pass@localhost:6379/0
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
       - run: pip install -r requirements.txt -r requirements-dev.txt
@@ -110,16 +110,18 @@ jobs:
       run:
         working-directory: data
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           # scipy>=1.18 (scripts/requirements.txt) requires Python >=3.12
           # -- this used to be pinned to 3.11, which predates that pin.
           python-version: "3.12"
       - run: pip install -r scripts/requirements.txt pytest
-      - name: Run clean_data.py regression tests
+      - name: Validate the committed processed dataset before regeneration
+        run: python scripts/validate_clean.py --dir processed
+      - name: Run data-cleaning and importer transaction regression tests
         working-directory: data/scripts
-        run: pytest test_clean_data.py
+        run: pytest test_clean_data.py test_import_data.py
       - name: Run the cleaning pipeline against committed raw data
         run: python scripts/clean_data.py --raw-dir raw --out-dir processed --fail-on-verify-error
       - name: Validate the resulting processed/ output
@@ -131,8 +133,8 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           # jsdom 30 (test dependency) pulls in undici, which requires
           # Node >=22.14 or >=24 -- this used to be pinned to 20, which
@@ -156,14 +158,14 @@ jobs:
         run: npm run build
       - name: Production API-base check and build
         env:
-          NEXT_PUBLIC_API_BASE_URL: https://api.example.test
+          NEXT_PUBLIC_API_BASE_URL: https://api.your-real-domain.com
         run: npm run build:production
 
 
   deployment-config:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Supply non-secret values for Compose model validation
         run: |
           cp backend/.env.example backend/.env
@@ -181,8 +183,19 @@ jobs:
           docker compose -f docker-compose.yml -f docker-compose.acme.yml config --format json | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]; ports=sorted(int(p["published"]) for p in s["proxy"].get("ports", [])); assert ports == [80], ports; assert all(not v.get("ports") for n,v in s.items() if n != "proxy")'
       - name: Validate production hostname and CORS checks
         run: python3 scripts/test_check_public_endpoints.py
-      - name: Test plain HTTP, ACME and TLS Nginx configurations
-        run: make nginx-check
+      - name: Test shell syntax, Makefile expansions and production Nginx configuration
+        run: |
+          bash -n backend/scripts/prepare_osrm_data.sh scripts/backup.sh
+          docker run --rm --entrypoint sh nginx:1.31.11-alpine -c 'command -v wget'
+          make -n prod-check > /tmp/prod-check.commands
+          bash -n /tmp/prod-check.commands
+          make -n prod-migrate > /tmp/prod-migrate.commands
+          bash -n /tmp/prod-migrate.commands
+          make -n certs DOMAIN=api.your-real-domain.com EMAIL=admin@your-real-domain.com > /tmp/certs.commands
+          bash -n /tmp/certs.commands
+          grep -q 'deploy/certbot-lib:/var/lib/letsencrypt' Makefile
+          grep -q 'deploy/certbot-log:/var/log/letsencrypt' Makefile
+          make nginx-check
 
   # ---------------------------------------------------------------------
   # Secret scanning
@@ -203,7 +216,7 @@ jobs:
   secret-scan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # fetch-depth 0 so the history scan has something to scan. Costs a
           # little time on a large repo; this one is small.

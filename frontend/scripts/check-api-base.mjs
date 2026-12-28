@@ -24,6 +24,8 @@
  *   ALLOW_DEFAULT_API_BASE=1  accept the :8000 fallback
  */
 
+import { isIP } from "node:net";
+
 const raw = process.env.NEXT_PUBLIC_API_BASE_URL;
 
 function fail(message) {
@@ -50,10 +52,32 @@ if (raw) {
   }
 
   const host = url.hostname;
-  if (host === "localhost" || host === "127.0.0.1" || host === "::1") {
+  const hostname = host.replace(/^\[|\]$/g, "").toLowerCase();
+  if (url.username || url.password) {
+    fail("NEXT_PUBLIC_API_BASE_URL must not embed credentials.");
+  }
+  if (url.search || url.hash) {
+    fail("NEXT_PUBLIC_API_BASE_URL must not contain a query string or fragment.");
+  }
+  if (
+    !hostname ||
+    isIP(hostname) !== 0 ||
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname.endsWith(".local") ||
+    hostname.endsWith(".test") ||
+    hostname.endsWith(".invalid") ||
+    hostname === "example.com" ||
+    hostname === "example.org" ||
+    hostname === "example.net" ||
+    hostname.endsWith(".example") ||
+    hostname.endsWith(".example.com") ||
+    hostname.endsWith(".example.org") ||
+    hostname.endsWith(".example.net")
+  ) {
     fail(
-      `NEXT_PUBLIC_API_BASE_URL points at ${host} (${raw}). A production browser bundle ` +
-        "must use the publicly reachable HTTPS API origin.",
+      `NEXT_PUBLIC_API_BASE_URL points at a non-public or non-DNS host (${raw}). A production browser bundle ` +
+        "must use a publicly reachable DNS hostname with HTTPS.",
     );
   }
 
@@ -70,7 +94,7 @@ if (raw) {
       "this bundle would fall back to <page host>:8000, which breaks whenever the " +
       "API is not reachable directly on port 8000 (e.g. behind a proxy serving " +
       "only 80/443).\n" +
-      "  Set it, e.g.:  NEXT_PUBLIC_API_BASE_URL=https://api.example.com npm run build:production\n" +
+      "  Set it to your real public API hostname, e.g. NEXT_PUBLIC_API_BASE_URL=https://api.your-real-domain.com npm run build:production\n" +
       "  Or, to build a throwaway bundle on purpose:  ALLOW_DEFAULT_API_BASE=1 npm run build",
   );
 }

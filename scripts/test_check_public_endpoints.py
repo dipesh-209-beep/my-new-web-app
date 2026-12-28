@@ -2,9 +2,11 @@
 """Unit tests for production hostname and CORS validation."""
 from __future__ import annotations
 
+import socket
 import unittest
+from unittest.mock import patch
 
-from check_public_endpoints import validate
+from check_public_endpoints import validate, validate_public_dns
 
 
 class PublicEndpointValidationTests(unittest.TestCase):
@@ -44,6 +46,36 @@ class PublicEndpointValidationTests(unittest.TestCase):
         for origin in ("https://*.kathmandu-transit.org", "https://intranet"):
             with self.subTest(origin=origin):
                 self.assertTrue(validate("api.kathmandu-transit.org", origin))
+
+    @patch("check_public_endpoints.socket.getaddrinfo")
+    def test_public_dns_accepts_only_global_addresses(self, getaddrinfo) -> None:
+        def public_answers(hostname, port, **kwargs):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0))]
+
+        getaddrinfo.side_effect = public_answers
+        self.assertEqual(
+            validate_public_dns(
+                "api.kathmandu-transit.org",
+                "https://app.kathmandu-transit.org",
+            ),
+            [],
+        )
+        self.assertEqual(getaddrinfo.call_count, 2)
+
+    @patch("check_public_endpoints.socket.getaddrinfo")
+    def test_public_dns_rejects_private_and_unresolvable_names(self, getaddrinfo) -> None:
+        def mixed_answers(hostname, port, **kwargs):
+            if hostname == "api.kathmandu-transit.org":
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 0))]
+            raise socket.gaierror("name not found")
+
+        getaddrinfo.side_effect = mixed_answers
+        errors = validate_public_dns(
+            "api.kathmandu-transit.org",
+            "https://app.kathmandu-transit.org",
+        )
+        self.assertTrue(any("non-public address 10.0.0.5" in error for error in errors))
+        self.assertTrue(any("DNS lookup failed" in error for error in errors))
 
 if __name__ == "__main__":
     unittest.main()

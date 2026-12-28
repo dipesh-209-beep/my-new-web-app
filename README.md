@@ -430,7 +430,9 @@ The frontend exposes a browser-based data-entry UI at `/admin` (reached by navig
 
 The Compose files are layered. Plain Docker Compose loads the development
 override automatically. Production and ACME bootstrap commands use explicit
-file lists and therefore never load docker-compose.override.yml.
+file lists and therefore never load docker-compose.override.yml. The public
+proxy uses the same versioned Nginx 1.31.11 Alpine image in production and CI;
+the Alpine variant retains the BusyBox `wget` used by its HTTP healthcheck.
 
 | File | Role |
 |---|---|
@@ -449,14 +451,20 @@ does not prove that external path works.
 
     make env
     $EDITOR .env            # set PUBLIC_HOST and PUBLIC_CORS_ORIGINS
-    make certs DOMAIN=api.example.com EMAIL=admin@example.com
+    make certs DOMAIN=api.your-real-domain.com EMAIL=admin@your-real-domain.com
     make osrm               # downloads/verifies the Nepal PBF and builds driving + foot MLD data
     make prod-bootstrap     # preflight, backup, migration, guarded import and production startup
     make seed-admin-prod    # create the first production admin login
 
-The certs target starts the ACME-only Nginx configuration, serves challenges
-from deploy/certbot-webroot/, and asks Certbot to store its account, renewal
-configuration and certificate lineage under deploy/certbot/. It creates
+Before starting the ACME proxy, `make certs` validates the public hostname
+and HTTPS CORS origins, confirms DNS resolution, and refuses to overwrite any
+existing Certbot lineage or replace a running non-ACME proxy. A failed HTTP-01
+request can be retried while the ACME proxy remains running. The target uses
+the pinned Certbot v5.12.1 image, serves challenges from
+deploy/certbot-webroot/, stores its account, renewal configuration and
+certificate lineage under deploy/certbot/, and persists Certbot's working
+state/lock directory at deploy/certbot-lib/ (mounted at /var/lib/letsencrypt)
+and logs at deploy/certbot-log/ (mounted at /var/log/letsencrypt). It creates
 deploy/certbot/live/current as a symlink to the issued certificate lineage;
 production Nginx reads live/current/fullchain.pem and live/current/privkey.pem.
 Certbot updates the lineage symlinks when renewing. Private keys, renewal
@@ -475,15 +483,38 @@ uses the production Compose files and never loads the development override.
     make prod-check
     make up-prod
 
+The preflight is read-only with respect to environment files, certificates,
+database contents and running services. Run `make env` explicitly first on a
+new host; `make backend-env-check` only inspects the existing secrets and
+does not create or rewrite either .env file. The check may build a local
+backend Docker image, but it does not start the production stack.
+
 up-prod depends on prod-migrate. The preflight checks the resolved production
 Compose model, confirms only the proxy publishes ports 80/443, validates the
-certificate hostname and expiry, checks both OSRM MLD datasets, tests all
-Nginx configurations, builds the backend image, and executes the same
-validate_production_settings() function the application calls at startup.
-It runs that validator inside the image, so a host-side backend/venv is not
-required. Before applying migrations it waits for Postgres/Redis and takes a
-verified local pg_dump -Fc backup. Keep an off-host copy before releases that
-change schema or data.
+certificate hostname and requires at least 30 days of remaining validity,
+tests the actual production Nginx TLS configuration with the installed
+certificate/private-key pair, validates the Geofabrik PBF checksum and the
+OSRM files' source-snapshot fingerprints, checks all required MLD artefacts,
+tests the shipped Nginx configurations, builds the backend image, and
+executes the same validate_production_settings() function the application
+calls at startup. It runs that validator inside the image, so a host-side
+backend/venv is not required. Local DNS resolution is checked, but it does
+not prove public routing or inbound reachability.
+
+Before schema changes, the release waits for Postgres/Redis, records
+whether both the proxy and API were running, stops the public proxy and API
+workers, takes a local backup, validates its archive and restores it into a
+temporary database, then applies Alembic migrations. If backup verification
+fails, the unchanged API/proxy stack is restarted only when both services
+were running before the maintenance window; a first-time install stays
+stopped. If a migration itself fails, the old services remain stopped so an
+operator can inspect the migration state rather than risk starting old code
+against a partially upgraded schema. **Expect API downtime during migrations
+and until the new release starts successfully.** The backup scratch restore needs
+additional free database storage roughly comparable to another database
+copy. It is a same-host restore test, not disaster recovery; copy backups
+off-host and periodically test a full application restore in an isolated
+environment.
 
 The preflight cannot prove that public DNS, router/NAT forwarding or cloud
 firewall rules are correct. Verify external reachability after deployment
@@ -500,12 +531,16 @@ Nginx. Example cron entry (replace the path):
 
 ### Database backup and restore
 
-make backup creates a timestamped custom-format archive and verifies that
-pg_restore --list can read it. make restore-backup FILE=... refuses to
-overwrite a non-empty database unless FORCE_REPLACE=1 is explicitly set,
-and takes a safety backup first. Keep backups off the database host and
-periodically restore one into a disposable database; archive-list validation
-alone does not prove a complete application restore.
+make backup creates a timestamped custom-format archive, validates the
+archive table-of-contents, and restores it with `pg_restore --exit-on-error`
+into a uniquely named temporary database before publishing the dump or
+pruning older backups. The script uses a restrictive umask and preserves the
+previous good backups if verification fails. The scratch restore requires
+extra free space in the Postgres data volume. `make restore-backup FILE=...`
+refuses to overwrite a non-empty database unless `FORCE_REPLACE=1` is
+explicitly set, and takes a safety backup first. Keep backups off the database
+host and periodically restore one into an isolated environment, then validate
+application-level behavior.
 
 ### Frontend
 
@@ -515,16 +550,25 @@ PUBLIC_CORS_ORIGINS. The API base is inlined into the browser bundle at build
 time, so set it before building:
 
     cd frontend
-    NEXT_PUBLIC_API_BASE_URL=https://api.example.com npm run build:production
+    NEXT_PUBLIC_API_BASE_URL=https://api.your-real-domain.com npm run build:production
+
+Replace the sample hostname and email above with a domain you control and
+that resolves publicly before running either command. Reserved example/test
+domains and IP-literal API URLs are rejected by the production checks.
     npm run start
 
-The production build check rejects an unset API base, loopback URLs and plain
-HTTP API origins. This prevents an HTTPS page from trying to call the API
-over HTTP, which modern browsers block as mixed content. Plain npm run build
-remains available for non-production compile checks.
+The production build check rejects an unset API base, plain HTTP, IP-literal
+or local/reserved hostnames, embedded credentials, and query/fragment
+components. It allows a path prefix so a reverse proxy can expose the API
+under a subpath. This prevents an HTTPS page from calling a non-public or
+mixed-content endpoint. Plain `npm run build` remains available for
+non-production compile checks.
 
 ## Known Limitations
 
+- The Compose database image remains pinned to the legacy `postgis/postgis:15-3.4` image in this change. This PR deliberately does not change an existing PostgreSQL data-volume image without a verified version migration. Before production sign-off, select a currently maintained PostGIS/PostgreSQL combination, validate extension availability and schema compatibility, and rehearse a full dump/restore into a new volume. Upstream documents breaking base-image/glibc changes and recommends full `pg_dump`/`pg_restore` for affected upgrades. <https://github.com/postgis/docker-postgis>
+- Off-host backup replication, retention policy enforcement, scheduled backup monitoring and disaster-recovery restore rehearsals are not automated by this repository. The local scratch restore only tests archive readability and restore mechanics on the same database host.
+- Actual public DNS propagation, router/NAT forwarding, firewall ingress, live ACME issuance/renewal and the separately hosted frontend origin are not verified until an operator tests them from outside the production network.
 - No real-time bus location/GPS tracking or live schedules — routing is based on the static stop/route dataset, and the congestion overlay is historical (day-of-week/time-bucket averages), not live traffic.
 - Route geometry depends on OSRM being reachable; without it, legs fall back to straight-line segments.
 - Dataset coverage and field verification vary by record — see `data/README.md` / `data/processed/README.md` for current caveats (e.g. fare figures are a desk estimate, not yet field-verified).
