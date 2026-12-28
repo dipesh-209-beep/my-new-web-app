@@ -13,7 +13,7 @@ jobs:
       postgres:
         image: postgis/postgis:15-3.4
         env:
-          POSTGRES_USER: ktm_bus
+          POSTGRES_USER: ktm_bus_maintenance
           POSTGRES_PASSWORD: ktm_bus_dev
           POSTGRES_DB: ktm_bus_route_finder
           POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
@@ -67,6 +67,15 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Initialize the application role from the production PostGIS init script
+        working-directory: .
+        run: |
+          set -euo pipefail
+          db_container="$(docker ps --filter ancestor=postgis/postgis:15-3.4 --format '{{.Names}}' | head -n 1)"
+          test -n "$db_container"
+          docker exec -i "$db_container" psql --set=ON_ERROR_STOP=1 \
+            --username ktm_bus_maintenance --dbname ktm_bus_route_finder \
+            < deploy/postgres-init/99-harden-ktm-bus.sql
       - name: Dependency audit (Python)
         # Scan installed dependencies in the actual CI environment. Upgrade
         # pip first: the version bundled with setup-python is old enough to
@@ -85,39 +94,22 @@ jobs:
           python -m pip install --upgrade "pip>=26.2" "setuptools>=83.0.0"
           pip install pip-audit
           pip-audit
-      - name: Verify migrations and app workload use a non-privileged database role
+      - name: Verify the application role is restricted and owns its database
         run: |
-          python - <<'PY'
-          import os
-          import psycopg2
-
-          dsn = os.environ["DATABASE_URL"]
-          conn = psycopg2.connect(dsn)
-          conn.autocommit = True
-          with conn.cursor() as cur:
-              cur.execute(
-                  "CREATE ROLE ktm_bus_maintenance WITH LOGIN SUPERUSER PASSWORD NULL"
-              )
-              cur.execute(
-                  "ALTER ROLE ktm_bus NOSUPERUSER NOCREATEDB NOCREATEROLE "
-                  "NOREPLICATION NOBYPASSRLS"
-              )
-          conn.close()
-
-          # Reconnect so this session observes the demoted application role.
-          conn = psycopg2.connect(dsn)
-          conn.autocommit = True
-          with conn.cursor() as cur:
-              cur.execute(
-                  "SELECT rolsuper, rolcreatedb, rolcreaterole, "
-                  "rolreplication, rolbypassrls "
-                  "FROM pg_roles WHERE rolname = current_user"
-              )
-              flags = cur.fetchone()
-              assert flags == (False, False, False, False, False), flags
-          conn.close()
-          print("application role has no cluster-level privileges; maintenance is isolated")
-          PY
+          set -euo pipefail
+          db_container="$(docker ps --filter ancestor=postgis/postgis:15-3.4 --format '{{.Names}}' | head -n 1)"
+          test -n "$db_container"
+          state="$(docker exec "$db_container" psql --set=ON_ERROR_STOP=1 \
+            --username ktm_bus_maintenance --dbname postgres --tuples-only --no-align \
+            -c "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname='ktm_bus' AND rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls) AND EXISTS (SELECT 1 FROM pg_authid WHERE rolname='ktm_bus_maintenance' AND rolcanlogin AND rolsuper AND rolpassword IS NULL) AND (SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname='ktm_bus_route_finder')='ktm_bus' THEN 'restricted' ELSE 'unexpected' END")"
+          [ "$state" = restricted ] || { echo "application/maintenance role state is invalid: $state" >&2; exit 1; }
+          if docker exec "$db_container" createdb --username ktm_bus ktm_bus_must_not_create_database; then
+            echo "application role unexpectedly has CREATEDB" >&2
+            exit 1
+          fi
+          docker exec "$db_container" createdb --username ktm_bus_maintenance ktm_bus_maintenance_can_create_db
+          docker exec "$db_container" dropdb --username ktm_bus_maintenance ktm_bus_maintenance_can_create_db
+          echo "bootstrap remains superuser/passwordless; app role is non-superuser and owns its database"
       - run: alembic upgrade head
       - name: Load sample dataset (data/processed/*_clean.csv)
         # Several tests assert against real stop/route IDs from the
@@ -280,7 +272,7 @@ jobs:
           cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }
           trap cleanup EXIT
           docker run -d --name "$name" \
-            -e POSTGRES_USER=ktm_bus \
+            -e POSTGRES_USER=ktm_bus_maintenance \
             -e POSTGRES_PASSWORD=ci-init-postgres-password \
             -e POSTGRES_DB=ktm_bus_route_finder \
             -e POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 \
