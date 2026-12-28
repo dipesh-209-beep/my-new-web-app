@@ -451,8 +451,8 @@ does not prove that external path works.
     $EDITOR .env            # set PUBLIC_HOST and PUBLIC_CORS_ORIGINS
     make certs DOMAIN=api.example.com EMAIL=admin@example.com
     make osrm               # downloads/verifies the Nepal PBF and builds driving + foot MLD data
-    make prod-bootstrap     # migrates and imports only if all six target tables are empty
-    make up-prod            # preflight, verified local backup, migrations, then starts production
+    make prod-bootstrap     # preflight, backup, migration, guarded import and production startup
+    make seed-admin-prod    # create the first production admin login
 
 The certs target starts the ACME-only Nginx configuration, serves challenges
 from deploy/certbot-webroot/, and asks Certbot to store its account, renewal
@@ -465,7 +465,10 @@ configuration and ACME challenge files are excluded from Git.
 prod-bootstrap is a one-time first-install operation. It does not truncate
 tables and fails closed if any of the six import target tables already
 contain data. It expects the committed data/processed CSVs, which are
-validated in CI. Do not run it as part of an ordinary application update.
+validated in CI. It starts the production services after a successful import.
+Do not run it as part of an ordinary application update. Run seed-admin-prod
+once afterwards to create the first production admin account; this target
+uses the production Compose files and never loads the development override.
 
 ### Subsequent production releases
 
