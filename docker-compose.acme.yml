@@ -1,0 +1,10 @@
+# HTTP-only Let's Encrypt bootstrap overlay.
+# Use explicitly with docker-compose.yml; do not combine with the production TLS
+# overlay. It replaces the proxy config and exposes the HTTP-01 webroot only.
+services:
+  proxy:
+    volumes:
+      - ./deploy/nginx.acme.conf:/etc/nginx/nginx.conf:ro
+      - ./deploy/certbot-webroot:/var/www/certbot:ro
+    ports:
+      - "80:80"
