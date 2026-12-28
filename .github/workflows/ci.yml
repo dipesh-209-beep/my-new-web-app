@@ -142,7 +142,7 @@ jobs:
           }
           trap cleanup EXIT
           docker exec -e PGPASSWORD="$PGPASSWORD" "$db_container" pg_dump --username ktm_bus --dbname ktm_bus_route_finder --format custom --no-owner --no-privileges > "$dump"
-          docker exec -e PGPASSWORD="$PGPASSWORD" "$db_container" createdb --username ktm_bus "$scratch"
+          docker exec -e PGPASSWORD="$PGPASSWORD" "$db_container" createdb --username ktm_bus --template=template_postgis "$scratch"
           docker exec -i -e PGPASSWORD="$PGPASSWORD" "$db_container" pg_restore --exit-on-error --single-transaction --username ktm_bus --dbname "$scratch" --no-owner --no-privileges < "$dump"
           echo "full dump and scratch restore passed with the restricted application role"
       - run: pytest
