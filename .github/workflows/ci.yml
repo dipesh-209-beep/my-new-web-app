@@ -234,6 +234,9 @@ jobs:
           grep -q 'com.docker.compose.project.config_files' backend/scripts/prepare_osrm_data.sh
           grep -q 'OSRM_RESTART_REQUIRED' backend/scripts/prepare_osrm_data.sh
           ! grep -q -- '- ./backend:/data:ro' docker-compose.yml
+          test -f deploy/postgres-init/99-harden-ktm-bus.sql
+          grep -q 'NOSUPERUSER' deploy/postgres-init/99-harden-ktm-bus.sql
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml config --format json | python3 -c 'import json,sys; db=json.load(sys.stdin)["services"]["db"]; assert any(v.get("target")=="/docker-entrypoint-initdb.d/99-harden-ktm-bus.sql" and v.get("read_only") for v in db.get("volumes", [])), db.get("volumes")'
           make nginx-check
 
   # ---------------------------------------------------------------------
