@@ -45,6 +45,10 @@ if [[ ! "$DB_NAME" =~ ^[A-Za-z_][A-Za-z0-9_]{0,62}$ ]]; then
     echo "error: DB_NAME must be a simple PostgreSQL identifier (1-63 letters, digits or underscores)" >&2
     exit 2
 fi
+if [[ ! "$DB_USER" =~ ^[A-Za-z_][A-Za-z0-9_]{0,62}$ || ! "$DB_MAINTENANCE_USER" =~ ^[A-Za-z_][A-Za-z0-9_]{0,62}$ || "$DB_USER" == "$DB_MAINTENANCE_USER" ]]; then
+    echo "error: DB_USER and DB_MAINTENANCE_USER must be distinct simple PostgreSQL role names" >&2
+    exit 2
+fi
 if [[ ! "$KEEP" =~ ^[1-9][0-9]*$ ]]; then
     echo "error: KEEP must be a positive integer" >&2
     exit 2
@@ -56,7 +60,7 @@ timestamp() { date -u +%Y%m%dT%H%M%SZ; }
 # there instead of placing the secret in a docker exec command-line argument.
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-if ! docker ps --format '{{.Names}}' | grep -qx "$DB_CONTAINER"; then
+if ! docker ps --format '{{.Names}}' | grep -Fqx -- "$DB_CONTAINER"; then
     echo "error: container '$DB_CONTAINER' is not running." >&2
     echo "       start it with 'make up' (dev) or 'make up-prod'." >&2
     exit 1
