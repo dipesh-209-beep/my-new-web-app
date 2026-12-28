@@ -117,6 +117,15 @@ jobs:
           print("application role is non-superuser; migration/backup CREATEDB capability is retained")
           PY
       - run: alembic upgrade head
+      - name: Load sample dataset (data/processed/*_clean.csv)
+        # Several tests assert against real stop/route IDs from the
+        # shipped dataset (see their docstrings: "...and sample data
+        # imported"), not just a migrated-but-empty schema -- e.g.
+        # test_route_finder_api.py's S0072->S0326 case and
+        # test_admin_route_status.py's R2295986. Runs from the repo
+        # root since import_data.py resolves paths relative to it.
+        working-directory: .
+        run: python data/scripts/import_data.py
       - name: Verify full backup restore works without app superuser privileges
         working-directory: .
         env:
@@ -136,15 +145,6 @@ jobs:
           docker exec -e PGPASSWORD="$PGPASSWORD" "$db_container" createdb --username ktm_bus "$scratch"
           docker exec -i -e PGPASSWORD="$PGPASSWORD" "$db_container" pg_restore --exit-on-error --single-transaction --username ktm_bus --dbname "$scratch" --no-owner --no-privileges < "$dump"
           echo "full dump and scratch restore passed with the restricted application role"
-      - name: Load sample dataset (data/processed/*_clean.csv)
-        # Several tests assert against real stop/route IDs from the
-        # shipped dataset (see their docstrings: "...and sample data
-        # imported"), not just a migrated-but-empty schema -- e.g.
-        # test_route_finder_api.py's S0072->S0326 case and
-        # test_admin_route_status.py's R2295986. Runs from the repo
-        # root since import_data.py resolves paths relative to it.
-        working-directory: .
-        run: python data/scripts/import_data.py
       - run: pytest
       - name: Run the TEST_REDIS_URL guard tests
         # scripts/test_check_test_redis.py lives outside backend/, so the
