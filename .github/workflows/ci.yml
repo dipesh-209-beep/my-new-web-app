@@ -178,6 +178,9 @@ jobs:
           docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
           docker compose -f docker-compose.yml -f docker-compose.acme.yml config --quiet
           docker compose -f docker-compose.yml -f docker-compose.prod.yml config --format json | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]; ports=sorted(int(p["published"]) for p in s["proxy"].get("ports", [])); assert ports == [80,443], ports; assert all(not v.get("ports") for n,v in s.items() if n != "proxy")'
+          docker compose -f docker-compose.yml -f docker-compose.acme.yml config --format json | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]; ports=sorted(int(p["published"]) for p in s["proxy"].get("ports", [])); assert ports == [80], ports; assert all(not v.get("ports") for n,v in s.items() if n != "proxy")'
+      - name: Validate production hostname and CORS checks
+        run: python3 scripts/test_check_public_endpoints.py
       - name: Test plain HTTP, ACME and TLS Nginx configurations
         run: make nginx-check
 
