@@ -300,8 +300,9 @@ jobs:
           echo "fresh PostGIS init retained the extension and isolated maintenance privileges successfully"
       - name: Test shell syntax, Makefile expansions and production Nginx configuration
         run: |
-          bash -n backend/scripts/prepare_osrm_data.sh scripts/backup.sh scripts/restore.sh scripts/test_postgis_upgrade_rehearsal.sh
+          bash -n backend/scripts/prepare_osrm_data.sh scripts/backup.sh scripts/backup-offsite.sh scripts/restore.sh scripts/test_postgis_upgrade_rehearsal.sh
           python3 scripts/test_restore_safety.py
+          python3 scripts/test_backup_offsite.py
           python3 scripts/test_makefile_test_safety.py
           docker run --rm --entrypoint sh nginx:1.31.11-alpine -c 'command -v wget'
           make -n prod-check > /tmp/prod-check.commands
