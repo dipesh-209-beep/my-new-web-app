@@ -49,7 +49,7 @@ output = Path(args[args.index("--output") + 1])
 source = Path(args[-1])
 if recipient != "age1-test-recipient":
     raise SystemExit(13)
-output.write_bytes(b"AGE-MOCK-ENCRYPTED\n" + source.read_bytes())
+output.write_bytes(b"AGE-MOCK-ENCRYPTED\\n" + source.read_bytes())
 """,
         )
         self._write_executable(
@@ -62,7 +62,7 @@ import shutil
 import sys
 args = sys.argv[1:]
 with open(os.environ["MOCK_RCLONE_LOG"], "a", encoding="utf-8") as log:
-    log.write(json.dumps(args) + "\n")
+    log.write(json.dumps(args) + "\\n")
 def remote_file(value):
     if ":" not in value:
         raise SystemExit(20)
