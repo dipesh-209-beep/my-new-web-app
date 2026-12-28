@@ -169,6 +169,7 @@ class RestoreSafetyTests(unittest.TestCase):
         self.assertTrue(any("createdb" in cmd and "ktm_bus_maintenance" in cmd for cmd in commands))
         self.assertTrue(any("dropdb" in cmd and "ktm_bus_maintenance" in cmd for cmd in commands))
         serialized = json.dumps(commands)
+        self.assertIn("deptype = 'e'", serialized, "PostGIS extension-owned relations must not make an empty target look populated")
         self.assertNotIn("test-secret", serialized, "database password must not reach Docker CLI arguments")
         self.assertFalse(any(
             "-e" in cmd and any(value.startswith("PGPASSWORD=") for value in cmd)
