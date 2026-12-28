@@ -242,9 +242,10 @@ jobs:
 
 
   dependency-lock-refresh:
-    # Temporary, PR-branch-only lockfile remediation pass. It updates only
-    # versions already allowed by package.json and publishes the result for
-    # review; CI never pushes a generated lockfile directly.
+    # First-party PR branch only. Commit a lockfile only after a clean install
+    # and zero-vulnerability audits; package.json ranges remain unchanged.
+    permissions:
+      contents: write
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'fix/production-deployment-hardening' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     defaults:
@@ -252,6 +253,9 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Checkout the PR head branch, not GitHub's synthetic merge ref.
+          ref: ${{ github.event.pull_request.head.ref }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
@@ -272,11 +276,22 @@ jobs:
       - name: Verify the updated lockfile is reproducible
         run: npm ci
       - name: Audit production and development dependency trees
-        continue-on-error: true
         run: |
           npm audit --json > npm-audit.json || true
           npm audit --omit=dev --audit-level=moderate
           npm audit --audit-level=moderate
+      - name: Commit the verified lockfile to the PR branch
+        if: success()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package-lock.json
+          if git diff --cached --quiet; then
+            echo "The reviewed lockfile is already current; no commit is needed."
+          else
+            git commit -m "chore(frontend): refresh audited dependency lockfile"
+            git push origin "HEAD:${GITHUB_HEAD_REF}"
+          fi
       - name: Publish refreshed lockfile for review
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
