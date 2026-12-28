@@ -183,7 +183,7 @@ jobs:
           DB_MAINTENANCE_USER="$DB_MAINTENANCE_USER" \
           TARGET_IMAGE="postgis/postgis:17-3.7@sha256:188e1d7cc374050c24805fa1e92b97f542dab6ddd402bbfd7eee5e4e6a6afa08" \
           FILE="$archive" \
-          ./scripts/test_postgis_upgrade_rehearsal.sh
+          bash ./scripts/test_postgis_upgrade_rehearsal.sh
       - run: pytest
       - name: Run the TEST_REDIS_URL guard tests
         # scripts/test_check_test_redis.py lives outside backend/, so the
