@@ -1,24 +1,26 @@
--- The PostGIS image runs its own ordered init scripts before this 99_ file.
--- Keep a separate, passwordless superuser for operator-only tasks executed
--- with docker exec over PostgreSQL's local Unix socket. docker-compose.yml
--- explicitly requires SCRAM for host connections, the DB service publishes
--- no host port, and the API never receives this role's credentials.
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ktm_bus_maintenance') THEN
-        ALTER ROLE ktm_bus_maintenance WITH LOGIN SUPERUSER PASSWORD NULL;
-    ELSE
-        CREATE ROLE ktm_bus_maintenance WITH LOGIN SUPERUSER PASSWORD NULL;
-    END IF;
-END
-$$;
+-- The image's own ordered PostGIS init scripts run first as the
+-- bootstrap user (POSTGRES_USER=ktm_bus_maintenance). PostgreSQL 16+
+-- deliberately forbids removing SUPERUSER from that bootstrap identity.
+--
+-- Keep that bootstrap identity as the passwordless, socket-only operator
+-- account. Create a separate ordinary application/migration role and make
+-- it own the application database. POSTGRES_PASSWORD is injected into this
+-- init process by the official image; psql \getenv + :'app_password' quotes
+-- it as a SQL literal without placing it in a command-line argument.
+\getenv app_password POSTGRES_PASSWORD
 
--- The API/migration/import role owns the application database and schema
--- objects, but must not administer the cluster or create other databases.
-ALTER ROLE ktm_bus WITH
-    LOGIN
+CREATE ROLE ktm_bus
+    WITH LOGIN
     NOSUPERUSER
     NOCREATEDB
     NOCREATEROLE
     NOREPLICATION
-    NOBYPASSRLS;
+    NOBYPASSRLS
+    PASSWORD :'app_password';
+
+-- Retain bootstrap superuser status; only remove its password. The Compose
+-- network requires SCRAM for host connections and the DB port is not
+-- published, so this role can be used only through docker exec/local socket.
+ALTER ROLE ktm_bus_maintenance WITH LOGIN SUPERUSER PASSWORD NULL;
+
+ALTER DATABASE ktm_bus_route_finder OWNER TO ktm_bus;
