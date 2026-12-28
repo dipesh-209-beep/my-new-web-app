@@ -106,8 +106,9 @@ services:
     # nothing.
     expose:
       - "5432"
-    # On a fresh PGDATA, run after the PostGIS image's own init scripts to
-    # remove superuser power from the application login. Existing volumes
-    # are hardened during the prod-migrate maintenance window instead.
+    # On a fresh PGDATA, run after the PostGIS image's own init scripts
+    # to create the passwordless, local-socket-only maintenance superuser
+    # and remove all cluster-level privileges from the app login. Existing
+    # volumes are hardened during the prod-migrate maintenance window.
     volumes:
       - ./deploy/postgres-init/99-harden-ktm-bus.sql:/docker-entrypoint-initdb.d/99-harden-ktm-bus.sql:ro
