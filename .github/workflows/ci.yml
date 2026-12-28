@@ -234,6 +234,31 @@ jobs:
           docker compose -f docker-compose.yml -f docker-compose.acme.yml config --format json | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]; ports=sorted(int(p["published"]) for p in s["proxy"].get("ports", [])); assert ports == [80], ports; assert all(not v.get("ports") for n,v in s.items() if n != "proxy")'
       - name: Validate production hostname and CORS checks
         run: python3 scripts/test_check_public_endpoints.py
+      - name: Test fresh PostGIS initialization and least-privilege role
+        run: |
+          set -euo pipefail
+          name=ktm-bus-postgis-init-ci
+          cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          docker run -d --name "$name" \
+            -e POSTGRES_USER=ktm_bus \
+            -e POSTGRES_PASSWORD=ci-init-postgres-password \
+            -e POSTGRES_DB=ktm_bus_route_finder \
+            -e POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 \
+            -v "$GITHUB_WORKSPACE/deploy/postgres-init/99-harden-ktm-bus.sql:/docker-entrypoint-initdb.d/99-harden-ktm-bus.sql:ro" \
+            postgis/postgis:15-3.4 >/dev/null
+          state=""
+          for attempt in {1..90}; do
+            state="$(docker exec "$name" psql --username ktm_bus --dbname postgres --tuples-only --no-align -c "SELECT CASE WHEN rolcanlogin AND NOT rolsuper AND rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls THEN 'restricted' ELSE 'unexpected' END FROM pg_roles WHERE rolname='ktm_bus'" 2>/dev/null || true)"
+            [ "$state" = restricted ] && break
+            sleep 1
+          done
+          [ "$state" = restricted ] || { echo "fresh-volume init did not restrict ktm_bus (state=$state)" >&2; docker logs "$name" >&2; exit 1; }
+          extension_count="$(docker exec "$name" psql --username ktm_bus --dbname ktm_bus_route_finder --tuples-only --no-align -c "SELECT count(*) FROM pg_extension WHERE extname='postgis'")"
+          [ "$extension_count" = 1 ] || { echo "PostGIS extension was not initialized before role demotion" >&2; exit 1; }
+          docker exec "$name" createdb --username ktm_bus ktm_bus_init_privilege_test
+          docker exec "$name" dropdb --username ktm_bus ktm_bus_init_privilege_test
+          echo "fresh PostGIS init retained the extension and demoted the app role successfully"
       - name: Test shell syntax, Makefile expansions and production Nginx configuration
         run: |
           bash -n backend/scripts/prepare_osrm_data.sh scripts/backup.sh scripts/restore.sh
