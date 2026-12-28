@@ -56,7 +56,7 @@ jobs:
         working-directory: backend
     env:
       ADMIN_API_KEY: ci-test-admin-key
-      JWT_SECRET_KEY: ci-test-jwt-secret
+      JWT_SECRET_KEY: ci-only-jwt-signing-key-for-automated-tests-2026
       DATABASE_URL: postgresql://ktm_bus:ktm_bus_dev@localhost:5432/ktm_bus_route_finder
       # The backend service above. read by get_settings() at import, so
       # the cache tests line up against a real authenticated connection.
@@ -66,6 +66,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
+      - name: Validate CI JWT signing key strength
+        run: python -c 'import os; key=os.environ["JWT_SECRET_KEY"].encode("utf-8"); assert len(key) >= 32, "CI JWT_SECRET_KEY must be at least 32 bytes for HS256"'
       - run: pip install -r requirements.txt -r requirements-dev.txt
       - name: Initialize the application role from the production PostGIS init script
         working-directory: .
