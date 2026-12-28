@@ -36,7 +36,12 @@ def validate(public_host: str, raw_origins: str) -> list[str]:
     if not origins:
         errors.append("PUBLIC_CORS_ORIGINS must contain at least one exact HTTPS origin")
     for origin in origins:
-        parsed = urlsplit(origin)
+        try:
+            parsed = urlsplit(origin)
+            port = parsed.port
+        except ValueError:
+            errors.append(f"Invalid production CORS origin {origin!r}; check its hostname and port")
+            continue
         if (
             parsed.scheme != "https"
             or not parsed.hostname
@@ -48,15 +53,25 @@ def validate(public_host: str, raw_origins: str) -> list[str]:
         ):
             errors.append(f"Invalid production CORS origin {origin!r}; use an exact https://origin with no path")
             continue
+        if port is not None and not 1 <= port <= 65535:
+            errors.append(f"Production CORS origin has an invalid port: {origin!r}")
+            continue
         hostname = parsed.hostname.lower()
-        if hostname in {"localhost", "127.0.0.1", "example.com", "example.org", "example.net"}:
+        if hostname in {"localhost", "127.0.0.1", "example.com", "example.org", "example.net"} or hostname.endswith(
+            (".example", ".test", ".invalid", ".localhost", ".local")
+        ):
             errors.append(f"Production CORS origin is a placeholder or loopback address: {origin!r}")
             continue
         try:
             address = ipaddress.ip_address(hostname)
         except ValueError:
             address = None
-        if address and (address.is_private or address.is_loopback or address.is_link_local or address.is_unspecified):
+        if address and (
+            address.is_private
+            or address.is_loopback
+            or address.is_link_local
+            or address.is_unspecified
+        ):
             errors.append(f"Production CORS origin must not use a private or loopback IP: {origin!r}")
     return errors
 
