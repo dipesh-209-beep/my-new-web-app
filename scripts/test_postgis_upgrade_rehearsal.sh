@@ -136,7 +136,7 @@ target_started=1
 target_ready=""
 for _ in $(seq 1 90); do
     target_ready="$(docker exec "$TARGET_DB_CONTAINER" psql --username "$DB_MAINTENANCE_USER" \
-        --dbname postgres --tuples-only --no-align -c \
+        --dbname ktm_bus_route_finder --tuples-only --no-align -c \
         "SELECT CASE WHEN current_setting('server_version_num')::int >= 170000 \
           AND EXISTS (SELECT 1 FROM pg_extension WHERE extname='postgis') \
           AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname='$DB_USER' AND rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls) \
@@ -152,7 +152,7 @@ done
 }
 
 target_server="$(psql_scalar "$TARGET_DB_CONTAINER" "$DB_MAINTENANCE_USER" postgres "SHOW server_version")"
-target_postgis="$(psql_scalar "$TARGET_DB_CONTAINER" "$DB_MAINTENANCE_USER" postgres "SELECT postgis_lib_version()")"
+target_postgis="$(psql_scalar "$TARGET_DB_CONTAINER" "$DB_MAINTENANCE_USER" ktm_bus_route_finder "SELECT postgis_lib_version()")"
 [[ "$target_server" == 17.* ]] || { echo "error: expected PostgreSQL 17 target, got '$target_server'" >&2; exit 1; }
 [[ "$target_postgis" == 3.7.0 ]] || { echo "error: expected PostGIS 3.7.0 target, got '$target_postgis'" >&2; exit 1; }
 
