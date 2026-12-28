@@ -41,7 +41,7 @@ export
 endif
 
 .PHONY: setup data validate env backend-env db-up backend-env-check migrate import \
-        seed-admin osrm osrm-up osrm-route-distances backend-build up down logs psql \
+        seed-admin seed-admin-prod osrm osrm-up osrm-route-distances backend-build up down logs psql \
         test test-backend test-frontend lint frontend-install \
         test-redis-up test-redis-down test-redis-guard \
         nginx-check prod-check prod-migrate prod-bootstrap up-prod down-prod backup restore-backup \
@@ -322,6 +322,12 @@ prod-bootstrap: prod-migrate
 	  -v "$(PWD)/data/processed:/bootstrap/processed:ro" \
 	  backend python /bootstrap/scripts/import_data.py \
 	    --processed-dir /bootstrap/processed --only-if-empty
+	$(PROD_COMPOSE) up -d --build
+
+## Create the first production admin account without loading the development overlay.
+## Run once after prod-bootstrap; the script prompts for username and password.
+seed-admin-prod:
+	$(PROD_COMPOSE) run --rm --no-deps backend python3 -m scripts.seed_admin
 
 ## Production release. The development override is excluded by the explicit
 ## Compose file list. First-time data import remains a separate operation.
