@@ -583,7 +583,8 @@ verification database still requires additional free database storage.
 After `make backup` succeeds, use the exact path it prints:
 
 ```sh
-make backup-offsite FILE=backups/ktm_bus_route_finder-<timestamp>.dump
+BACKUP_FILE="$(ls -1t backups/ktm_bus_route_finder-*.dump | head -n1)"
+make backup-offsite FILE="$BACKUP_FILE"
 ```
 
 This requires `age` and `rclone` on the operator host. Configure
