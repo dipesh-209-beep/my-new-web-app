@@ -576,9 +576,31 @@ explicitly set, and takes a safety backup first. Before changing the target,
 it validates the archive TOC and performs a full restore in a separate
 temporary database. The final target restore runs in one transaction, so a
 restore error rolls back instead of leaving a partial replacement. The
-verification database still requires additional free database storage. Keep
-backups off the database host and periodically restore one into an isolated
-environment, then validate application-level behavior.
+verification database still requires additional free database storage.
+
+#### Optional encrypted off-host copy
+
+After `make backup` succeeds, use the exact path it prints:
+
+```sh
+make backup-offsite FILE=backups/ktm_bus_route_finder-<timestamp>.dump
+```
+
+This requires `age` and `rclone` on the operator host. Configure
+`BACKUP_REMOTE` as an existing rclone `remote:path`, set
+`BACKUP_AGE_RECIPIENT` to the public age recipient, and set `RCLONE_CONFIG`
+to a config file outside the repository with mode `0600` or stricter. These
+optional variables are documented in `.env.example`. Do not put the private
+age identity on the production host; preserve it separately and test that it
+can decrypt a downloaded archive.
+
+The helper encrypts the verified dump before upload, uses rclone's immutable
+upload mode, then downloads the object and checks it against the local
+ciphertext. It retains the local dump and never deletes remote objects.
+Configure provider-side versioning, retention/object-lock and a non-delete
+backup credential separately. This upload check is **not** a disaster-recovery
+test: before sign-off, download and decrypt from a different machine and run
+the normal guarded restore into an isolated database.
 
 ### Frontend
 
@@ -605,7 +627,7 @@ non-production compile checks.
 ## Known Limitations
 
 - **Production database cutover is not approved yet.** Compose still uses the legacy `postgis/postgis:15-3.4` source image (CI reports PostgreSQL 15.8 / PostGIS 3.4.3). The tested PostgreSQL 17.12 / PostGIS 3.7.0 target proves logical-restore compatibility only; PostGIS 3.7.1 has since been released, while the published pinned 17-3.7 image still contains 3.7.0. Do not switch the image or reuse the existing `pgdata` volume. A production change requires an accepted, digest-pinned patched image, a new volume, full `pg_dump`/`pg_restore`, actual extension inventory, and a rehearsed rollback. See [the production database migration gate](docs/production-db-migration-gate.md) for evidence and exact acceptance checks.
-- Off-host backup replication, retention policy enforcement, scheduled backup monitoring and disaster-recovery restore rehearsals are not automated by this repository. The local scratch restore only tests archive readability and restore mechanics on the same database host.
+- Encrypted off-host backup upload is available as a manual `make backup-offsite FILE=...` operation, but it is not scheduled. Provider-side retention/versioning/object-lock policy is not provisioned by this repository, and a separate-machine download/decrypt/full-restore rehearsal remains outstanding. The local scratch restore only tests archive readability and restore mechanics on the database host.
 - Actual public DNS propagation, router/NAT forwarding, firewall ingress, live ACME issuance/renewal and the separately hosted frontend origin are not verified until an operator tests them from outside the production network.
 - No real-time bus location/GPS tracking or live schedules — routing is based on the static stop/route dataset, and the congestion overlay is historical (day-of-week/time-bucket averages), not live traffic.
 - Route geometry depends on OSRM being reachable; without it, legs fall back to straight-line segments.
