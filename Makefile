@@ -343,6 +343,31 @@ prod-migrate: prod-check
 	  restore_previous_app || true; \
 	  exit 1; \
 	fi; \
+	role_state="$($(PROD_COMPOSE) exec -T db psql --set=ON_ERROR_STOP=1 --username ktm_bus --dbname postgres --tuples-only --no-align -c "SELECT CASE WHEN rolsuper THEN 'superuser' WHEN rolcanlogin AND rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls THEN 'restricted' ELSE 'unexpected' END FROM pg_roles WHERE rolname = 'ktm_bus'")" || { \
+	  echo "Could not inspect the ktm_bus database role; refusing schema changes." >&2; \
+	  restore_previous_app || true; \
+	  exit 1; \
+	}; \
+	case "$role_state" in \
+	  superuser) \
+	    echo "==> removing superuser privileges from the ktm_bus application role"; \
+	    if ! $(PROD_COMPOSE) exec -T db psql --set=ON_ERROR_STOP=1 --username ktm_bus --dbname postgres -c "ALTER ROLE ktm_bus WITH LOGIN NOSUPERUSER CREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"; then \
+	      echo "Could not harden ktm_bus; refusing schema changes." >&2; \
+	      restore_previous_app || true; \
+	      exit 1; \
+	    fi ;; \
+	  restricted) echo "==> ktm_bus role already has the expected restricted privileges" ;; \
+	  *) \
+	    echo "Unexpected ktm_bus privilege state '$role_state'; refusing schema changes." >&2; \
+	    restore_previous_app || true; \
+	    exit 1 ;; \
+	esac; \
+	role_state="$($(PROD_COMPOSE) exec -T db psql --set=ON_ERROR_STOP=1 --username ktm_bus --dbname postgres --tuples-only --no-align -c "SELECT CASE WHEN rolcanlogin AND NOT rolsuper AND rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls THEN 'restricted' ELSE 'unexpected' END FROM pg_roles WHERE rolname = 'ktm_bus'")" || { \
+	  echo "Could not verify ktm_bus privileges after hardening; leaving the application stopped." >&2; \
+	  exit 1; \
+	}; \
+	[ "$role_state" = "restricted" ] || { echo "ktm_bus privilege verification failed: '$role_state'; leaving the application stopped." >&2; exit 1; }; \
+	echo "==> verified ktm_bus is not superuser; CREATEDB retained only for backup/restore scratch databases"; \
 	if ! $(SCRIPTS)/backup.sh; then \
 	  echo "Backup verification failed; no migration was applied." >&2; \
 	  restore_previous_app || true; \
