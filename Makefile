@@ -45,7 +45,7 @@ endif
         test test-backend test-frontend lint frontend-install \
         test-redis-up test-redis-down test-redis-guard \
         nginx-check prod-check prod-migrate prod-bootstrap up-prod down-prod backup restore-backup \
-        certs renew-certs
+        certs renew-certs backup-offsite
 
 ## ---------------------------------------------------------------------------
 ## First-time setup
@@ -469,6 +469,13 @@ renew-certs:
 ## storage for a second copy and keep a separate off-host backup.
 backup:
 	$(SCRIPTS)/backup.sh
+
+## Encrypt and upload a previously verified local dump to the configured rclone remote.
+## Example: make backup-offsite FILE=backups/ktm_bus_route_finder-....dump
+## Requires age, rclone, BACKUP_REMOTE, BACKUP_AGE_RECIPIENT, and a private rclone config.
+backup-offsite:
+	@test -n "$(FILE)" || { echo "usage: make backup-offsite FILE=<verified .dump>" >&2; exit 2; }
+	$(SCRIPTS)/backup-offsite.sh "$(FILE)"
 
 ## Restore a dump. Refuses to overwrite a non-empty database unless
 ## FORCE_REPLACE=1, and takes a safety backup first when it does.
