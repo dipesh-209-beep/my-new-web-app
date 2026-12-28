@@ -475,7 +475,7 @@ backup:
 ## Requires age, rclone, BACKUP_REMOTE, BACKUP_AGE_RECIPIENT, and a private rclone config.
 backup-offsite:
 	@test -n "$(FILE)" || { echo "usage: make backup-offsite FILE=<verified .dump>" >&2; exit 2; }
-	$(SCRIPTS)/backup-offsite.sh "$(FILE)"
+	bash $(SCRIPTS)/backup-offsite.sh "$(FILE)"
 
 ## Restore a dump. Refuses to overwrite a non-empty database unless
 ## FORCE_REPLACE=1, and takes a safety backup first when it does.
